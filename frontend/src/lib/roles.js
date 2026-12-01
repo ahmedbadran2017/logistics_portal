@@ -396,6 +396,7 @@ export const ROLE_CONFIG = {
           { to: "SoukStalls", label: "nav.soukStalls", icon: "store" },
           { to: "SoukScout", label: "nav.soukScout", icon: "map-pin" },
           { to: "SoukBoard", label: "nav.soukBoard", icon: "kanban" },
+          { to: "SoukPerformance", label: "nav.soukPerformance", icon: "trending-up" },
         ],
       },
     ],
@@ -424,6 +425,7 @@ export const ROLE_CONFIG = {
           { to: "SoukTrip", label: "nav.soukCustody", icon: "wallet" },
           { to: "SoukStalls", label: "nav.soukStalls", icon: "store" },
           { to: "SoukBoard", label: "nav.soukBoard", icon: "kanban" },
+          { to: "SoukPerformance", label: "nav.soukPerformance", icon: "trending-up" },
           // Only the accounts section is theirs (custody cash, loss accounts).
           { to: "SoukSettings", label: "nav.settings", icon: "settings" },
         ],
@@ -597,6 +599,7 @@ const SOUK_MANAGER = {
       section: "nav.soukBuying",
       items: [
         { to: "SoukBoard", label: "nav.soukBoard", icon: "kanban" },
+        { to: "SoukPerformance", label: "nav.soukPerformance", icon: "trending-up" },
         { to: "SoukPicks", label: "nav.soukPicks", icon: "sparkles" },
         { to: "SoukTrip", label: "nav.soukCustody", icon: "wallet" },
         { to: "SoukBuy", label: "nav.soukBuy", icon: "shopping-bag" },

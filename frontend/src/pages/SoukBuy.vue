@@ -1881,7 +1881,16 @@ onMounted(async () => {
   reconcile();
   if (f.pickInfo && !refFile.value && !refPreview.value) refPreview.value = f.pickInfo.photo || "";
   keepLeadStall();
-  if (route.query.again && !sent.value) await startAgain({ key: route.query.again, kind: route.query.kind || "souk" });
+  if (route.query.again && !sent.value) {
+    await startAgain({ key: route.query.again, kind: route.query.kind || "souk" });
+    // From the performance page's restock: ?qty=itemCode:n,itemCode:n fills
+    // the suggested quantities; the buyer still checks them at the stall.
+    const want = Object.fromEntries(String(route.query.qty || "").split(",").map((x) => x.split(":"))
+      .filter((x) => x.length === 2 && Number(x[1]) > 0).map(([c, n]) => [c, Number(n)]));
+    if (again.value && Object.keys(want).length) {
+      for (const r of again.value.rows) if (want[r.itemCode]) r.qty = want[r.itemCode];
+    }
+  }
   const asked = [route.query.pick, ...String(route.query.picks || "").split(",")].map((x) => String(x || "").trim()).filter(Boolean);
   if (asked.length && !sent.value) await startPicks([...new Set(asked)]);
 });

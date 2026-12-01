@@ -276,6 +276,9 @@ scheduler_events = {
         # Istanbul: 11:00 there is 09:00 on the Casablanca floor.
         "0 11 * * *": [
             "logistics_portal.api.souk.run_late_alerts",
+            # ...and what to buy again before it runs out (5 days of cover),
+            # plus anything Shopify stopped selling with stock on the shelf.
+            "logistics_portal.api.souk_perf.run_alert",
         ],
         # Souk selection: read the wholesalers' public Telegram channels
         # every 3 hours (the work runs on the long queue), and drop the
@@ -341,6 +344,9 @@ scheduler_events = {
         # Consignment shelves Shopify can't see, and items pushed before
         # their shelf was mapped (api/shopify_stock_guard).
         "logistics_portal.api.shopify_stock_guard.run",
+        # Souk cards switched on in Shopify's admin, or already selling,
+        # follow to "live" (souk.adopt_live).
+        "logistics_portal.api.souk.adopt_live",
     ],
     "hourly_long": [
         # Post-delivery feedback: ask yesterday's deliveries how it went

@@ -59,6 +59,7 @@ export default {
     soukPicks: "Sélection",
     soukScout: "Tournée du souk",
     soukStalls: "Boutiques",
+    soukPerformance: "Performance du souk",
     soukCustody: "Caisse",
     soukPortal: "Portail sourcing souk",
     soukPortalShort: "Sourcing souk",

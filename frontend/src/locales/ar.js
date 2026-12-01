@@ -59,6 +59,7 @@ export default {
     soukPicks: "اختيار المنتجات",
     soukScout: "جولة السوق",
     soukStalls: "المحلات",
+    soukPerformance: "أداء السوق",
     soukCustody: "العهدة",
     soukPortal: "بوابة مشتريات السوق",
     soukPortalShort: "مشتريات السوق",

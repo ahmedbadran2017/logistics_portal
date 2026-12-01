@@ -33,6 +33,9 @@ const routes = [
       // The market round: the scout registers each shop (souk_scout.py).
       { path: "scout/:visit?", name: "SoukScout", component: () => import("@/pages/SoukScout.vue"),
         meta: { roles: ["manager", "sourcing", "scout"] } },
+      // What the souk bought, how it sells, what to buy again (souk_perf.py).
+      { path: "performance", name: "SoukPerformance", component: () => import("@/pages/SoukPerformance.vue"),
+        meta: { roles: ["manager", "sourcing", "accountant"] } },
       { path: "selection/:name?", name: "SoukPicks", component: () => import("@/pages/SoukPicks.vue") },
       { path: "p/:name", name: "SoukProduct", component: () => import("@/pages/SoukProduct.vue") },
       { path: "receive/:po?", name: "SoukReceive", component: () => import("@/pages/SoukReceive.vue") },

@@ -4980,6 +4980,84 @@ def qty_nudge(name):
     return {"ok": True, "items": len(codes)}
 
 
+# --- live outside the cycle ----------------------------------------------------
+#
+# A product can go live without anyone pressing Publish here. JY102, JY103
+# and JY104 were switched on in Shopify's admin by hand on 2026-11-24 and
+# sold 338 units, yet their cards stayed in "review" for a week. The board
+# called them waiting, the late alerts paged review about them, and their
+# studio samples never went back on the shelf. The cycle trusts what
+# happened, not the button: a card still in the cycle whose product is
+# ACTIVE on Shopify, or that has sold, is live.
+
+_PRODUCTS_STATUS = """
+query($ids: [ID!]!) { nodes(ids: $ids) { ... on Product { id status publishedAt } } }
+"""
+
+
+def adopt_live():
+    """Hourly. Cards in the cycle that are live in fact → stage live."""
+    if not frappe.db.table_exists(DT_PRODUCT):
+        return {"adopted": []}
+    rows = frappe.get_all(DT_PRODUCT, filters={"stage": ["not in", ["live", "dropped", "buying"]],
+                                               "shopify_product_id": ["is", "set"]},
+                          fields=["name", "shopify_product_id", "variants_json"])
+    if not rows:
+        return {"adopted": []}
+    shop = {}
+    try:
+        for i in range(0, len(rows), 50):
+            ids = [f"gid://shopify/Product/{r.shopify_product_id}" for r in rows[i:i + 50]]
+            for n in ((_gql()(_PRODUCTS_STATUS, {"ids": ids}).get("data") or {}).get("nodes") or []):
+                if n and n.get("id"):
+                    shop[n["id"].rsplit("/", 1)[-1]] = n
+    except Exception:
+        # No answer from Shopify: sales alone still say it is live.
+        frappe.log_error(frappe.get_traceback()[:2000], "souk.adopt_live shopify")
+    from frappe.utils.data import convert_utc_to_system_timezone
+    adopted = []
+    for r in rows:
+        codes = [v["itemCode"] for v in (_loads(r.variants_json) or []) if v.get("itemCode")]
+        first_sale = frappe.db.sql(
+            """SELECT MIN(so.creation) FROM `tabSales Order` so
+               JOIN `tabSales Order Item` soi ON soi.parent = so.name
+               WHERE so.docstatus = 1 AND soi.item_code IN %s""", (tuple(codes),))[0][0] if codes else None
+        n = shop.get(str(r.shopify_product_id)) or {}
+        active = n.get("status") == "ACTIVE"
+        if not (active or first_sale):
+            continue
+        when = None
+        if n.get("publishedAt"):
+            try:
+                when = convert_utc_to_system_timezone(
+                    get_datetime(n["publishedAt"].replace("T", " ").replace("Z", ""))).replace(tzinfo=None)
+            except Exception:
+                when = None
+        when = when or first_sale or now_datetime()
+        doc = _lock_product(r.name)
+        if doc.stage in ("live", "dropped", "buying"):
+            continue
+        how = "ACTIVE on Shopify" if active else f"selling since {str(first_sale)[:16]} ({n.get('status') or 'status unknown'} on Shopify now)"
+        _set_stage(doc, "live", note="published outside the cycle", published_at=when,
+                   error="", review_note="")
+        doc.add_comment("Comment", f"Souk: LIVE outside the cycle ({how}) — the card followed.")
+        frappe.db.commit()
+        try:
+            se, moved = _samples_home(doc, _loads(doc.variants_json) or [])
+            if se:
+                doc.add_comment("Comment", f"Souk: {moved} studio sample(s) back on the shelf · {se}.")
+            frappe.db.commit()
+        except Exception as e:
+            frappe.db.rollback()
+            frappe.log_error(frappe.get_traceback()[:3000], f"souk.adopt_live samples {r.name}")
+            doc.add_comment("Comment", f"Souk: samples still in the studio — move them by hand ({str(e)[:160]}).")
+            frappe.db.commit()
+        adopted.append(r.name)
+    for k in ("lp_board_summary",):
+        frappe.cache().delete_value(k)
+    return {"adopted": adopted}
+
+
 # --- late alerts ---------------------------------------------------------------
 #
 # A late card pages the people of its stage EVERY day it stays late. The

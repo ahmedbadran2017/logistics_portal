@@ -59,6 +59,7 @@ export default {
     soukPicks: "Selection",
     soukScout: "Market round",
     soukStalls: "Stalls",
+    soukPerformance: "Souk performance",
     soukCustody: "Custody",
     soukPortal: "Souk sourcing portal",
     soukPortalShort: "Souk sourcing",
