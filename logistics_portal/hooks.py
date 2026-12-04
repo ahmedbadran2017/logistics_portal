@@ -163,6 +163,9 @@ doc_events = {
         ],
     },
     "Delivery Note": {
+        # A Return Shipment's sales return takes each row's qty from its own
+        # DN line — codx matches by item_code and doubles repeated items.
+        "before_validate": "logistics_portal.api.returns.fix_return_shipment_rows",
         "validate": [
             "logistics_portal.api.shipping.capture_packer",
             # A piece can only come back as many times as it went out — blocks

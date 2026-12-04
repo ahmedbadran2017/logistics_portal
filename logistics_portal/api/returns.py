@@ -1078,6 +1078,51 @@ def ghost_apply():
             "items": len(rows), "units": sum(r["ghost"] for r in rows)}
 
 
+def fix_return_shipment_rows(doc, method=None):
+    """Give each row of a Return Shipment's sales return its OWN counted qty.
+
+    codx_erp's ReturnShipment.create_sales_returns builds the return with
+    make_return_doc and then looks up each row's counted quantity by
+    item_code. When the original DN carries the same item on two rows, every
+    row gets the qty of the first matching Return Shipment row. Measured
+    2026-12-04: MAT-DN-2026-127947 (#274028) has item 48635993653502 on two
+    rows (5 + 1 = 6). RET-26-5234292 and then RET-26-5388008 (rows 5 and 1,
+    each tied to its own DN line) built a return above 6, and
+    guard_over_return refused it. Before that guard existed the same lookup
+    silently under- or over-returned.
+
+    The Return Shipment row already knows its exact DN line
+    (delivery_note_item), so set each return row from the row that points at
+    its dn_detail. before_validate runs ahead of ERPNext's own validate, so
+    stock_qty, amounts and totals are worked out from the corrected qty.
+    Only touches items that appear on more than one row: one row per item is
+    the case codx already gets right."""
+    rs = doc.get("custom_return_shipment")
+    if not rs or not doc.get("is_return") or doc.docstatus != 0:
+        return
+    rows = doc.get("items") or []
+    seen = {}
+    for it in rows:
+        seen[it.item_code] = seen.get(it.item_code, 0) + 1
+    dup = [it for it in rows if seen[it.item_code] > 1 and it.get("dn_detail")]
+    dup_ids = {id(it) for it in dup}
+    if not dup:
+        return
+    counted = {r[0]: float(r[1] or 0) for r in frappe.db.sql(
+        """SELECT delivery_note_item, SUM(actual_qty)
+           FROM `tabReturn Shipment Item`
+           WHERE parent = %s AND delivery_note = %s
+             AND IFNULL(delivery_note_item, '') != ''
+           GROUP BY delivery_note_item""", (rs, doc.return_against))}
+    for it in dup:
+        if it.dn_detail in counted:
+            it.qty = -abs(counted[it.dn_detail])
+    # A DN line the batch counted at 0 must not ride along as a 0-qty row.
+    doc.items = [it for it in rows if not (id(it) in dup_ids and not it.qty)]
+    for i, it in enumerate(doc.items, 1):
+        it.idx = i
+
+
 def guard_over_return(doc, method=None):
     """A returned piece can only come back as many times as it went out.
 
