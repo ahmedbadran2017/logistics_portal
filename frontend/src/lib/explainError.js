@@ -122,7 +122,7 @@ const RULES = [
     }),
   },
   {
-    test: /Not authorized|not permitted|PermissionError|Only a manager|managers? only|Warehouse management only/i,
+    test: /Not authorized|not permitted|PermissionError|does not have (?:doctype )?access|via role permission|Only a manager|managers? only|Warehouse management only/i,
     build: () => ({
       icon: "shield-alert", tone: "info",
       title: "Action réservée",

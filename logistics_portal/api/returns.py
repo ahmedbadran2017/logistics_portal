@@ -838,6 +838,35 @@ def restock_scan(code):
                             for s in suggestions]}
 
 
+class _as_system:
+    """Run a block as Administrator, then hand the request back untouched.
+
+    _recv_gate has already decided who may move returned stock; ERPNext then
+    asks again, per doctype, with the desk roles. For a batch-tracked item
+    the Stock Entry builds a Serial and Batch Bundle with a plain save()
+    (no ignore_permissions to pass), so a returns-floor account that only
+    holds Employee is refused. Measured 2026-12-04: hamza.alien@outlook.fr
+    moved 115 non-batch items in two weeks, then "does not have doctype
+    access ... Serial and Batch Bundle" on a batch item; mestapha.lbiad has
+    the same roles. 33 batch items sit in the Return Zone.
+
+    frappe.set_user also wipes the session's sid, data and form_dict in
+    place, so those are put back as they were."""
+
+    def __enter__(self):
+        s = frappe.local.session
+        self._keep = (s.user, s.sid, s.data, frappe.local.form_dict)
+        frappe.set_user("Administrator")
+
+    def __exit__(self, *exc):
+        user, sid, data, form = self._keep
+        frappe.set_user(user)
+        s = frappe.local.session
+        s.sid, s.data = sid, data
+        frappe.local.form_dict = form
+        return False
+
+
 @frappe.whitelist()
 def restock_move(item_code, qty, target=None, disposition="restock"):
     """Move inspected pieces out of the Return Zone: 'restock' → the chosen
@@ -894,8 +923,13 @@ def restock_move(item_code, qty, target=None, disposition="restock"):
         }],
     })
     se.flags.ignore_permissions = True
-    se.insert(ignore_permissions=True)
-    se.submit()
+    mover = frappe.session.user
+    with _as_system():
+        se.insert(ignore_permissions=True)
+        se.submit()
+    # insert() stamps the session user as owner; the floor reports count
+    # moves per owner, so the entry goes back to the person who made it.
+    se.db_set({"owner": mover, "modified_by": mover}, update_modified=False)
     frappe.db.commit()
     # Stock moved — availability, OOS buckets and the zone snapshot changed.
     for k in ("lp_pick_avail", "lp_board_summary", "lp_consolidation",
