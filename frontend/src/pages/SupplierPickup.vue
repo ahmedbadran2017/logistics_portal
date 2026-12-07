@@ -96,8 +96,9 @@
             <span v-else class="w-10 h-10 rounded-lg bg-stone-100 ring-1 ring-stone-200 flex items-center justify-center flex-shrink-0 text-stone-400"><Icon name="package" :size="14" /></span>
             <div class="min-w-0 flex-1">
               <div class="text-[12.5px] font-medium text-stone-900 truncate">{{ l.name }}</div>
-              <div class="text-[10.5px] text-stone-400 truncate"><span class="font-mono">{{ l.sku || l.itemCode }}</span> · {{ l.so }} · {{ t('spk.back') }} {{ l.returnedOn }}</div>
+              <div class="text-[10.5px] text-stone-400 truncate"><span class="font-mono">{{ l.sku || l.itemCode }}</span> · {{ l.so }} · {{ t(l.cancelled ? 'spk.receivedOn' : 'spk.back') }} {{ l.returnedOn }}</div>
             </div>
+            <span v-if="l.cancelled" class="text-[10.5px] font-semibold rounded px-1.5 py-0.5 bg-rose-100 text-rose-700 whitespace-nowrap">{{ t('spk.cancelled') }}</span>
             <span v-if="!l.returnable" class="text-[10.5px] font-semibold rounded px-1.5 py-0.5 bg-stone-200 text-stone-600 whitespace-nowrap">{{ t('spk.noReceipt') }}</span>
             <span v-else-if="!l.source" class="text-[10.5px] font-semibold rounded px-1.5 py-0.5 bg-amber-100 text-amber-800 whitespace-nowrap"
                   :title="l.elsewhere ? t('spk.elsewhere') + ' ' + l.elsewhere : ''">{{ t('spk.noStock') }}<template v-if="l.elsewhere"> · {{ short(l.elsewhere) }}</template></span>

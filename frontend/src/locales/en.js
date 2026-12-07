@@ -767,6 +767,8 @@ export default {
     notePh: "Note (optional)",
     back: "back",
     noReceipt: "No receipt — purchasing team",
+    cancelled: "Cancelled — never shipped",
+    receivedOn: "received",
     noStock: "Not in a return bin",
     elsewhere: "Not in a return bin — it sits in",
     needCollector: "Write who collects",

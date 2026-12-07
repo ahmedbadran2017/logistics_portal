@@ -767,6 +767,8 @@ export default {
     notePh: "ملاحظة (اختياري)",
     back: "رجع",
     noReceipt: "بدون استلام — فريق المشتريات",
+    cancelled: "ملغي — لم يُشحن",
+    receivedOn: "استُلم",
     noStock: "ليست في مخزن المرتجعات",
     elsewhere: "ليست في مخزن المرتجعات — موجودة في",
     needCollector: "اكتب اسم المستلم",

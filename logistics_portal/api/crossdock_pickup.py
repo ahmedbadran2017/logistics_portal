@@ -45,6 +45,19 @@ def _crossdock_suppliers():
 _RETURNED = ("(IFNULL(so.custom_logistics_status, '') = 'Returned' "
              "OR LOWER(TRIM(IFNULL(so.custom_track_shipment_status, ''))) IN ('return', 'returned'))")
 
+# A cancelled order whose piece the supplier had already delivered to us, and
+# that never left with a courier (a printed label is not a shipment). The
+# piece is the supplier's exactly like a refused parcel, and the supplier
+# portal lists it as "Waiting for your pickup" (supplier_portal B22.414,
+# order_cancel.moved_sql). Measured 2026-12-07: Maison good and well saw 7
+# lines waiting there and 1 here — 5 were cancelled-after-receipt
+# (#271650, #270262, J-011523, J-011006, #275478); 85 such lines across 9
+# Cross-dock suppliers, 18 already handed back from Desk.
+_CANCELLED_HELD = ("(IFNULL(so.custom_sales_status, '') = 'Cancelled' "
+                   "AND IFNULL(so.custom_logistics_status, '') NOT IN ('Shipped', 'Delivered', 'Returned') "
+                   "AND IFNULL(so.custom_track_shipment_status, '') IN ('', 'Pending'))")
+CROSSDOCK_WH = "Cross-dock - JM"
+
 
 def _waiting_lines(supplier=None, covered=None):
     """Returned Cross-dock lines still at our warehouse, not yet handed back.
@@ -86,20 +99,28 @@ def _waiting_lines(supplier=None, covered=None):
                (SELECT MAX(pri.name) FROM `tabPurchase Order Item` poi
                   JOIN `tabPurchase Receipt Item` pri ON pri.purchase_order_item = poi.name
                   JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent AND pr.docstatus = 1 AND pr.is_return = 0
-                 WHERE poi.sales_order = so.name AND poi.item_code = soi.item_code) AS orig_pri
+                 WHERE poi.sales_order = so.name AND poi.item_code = soi.item_code) AS orig_pri,
+               (SELECT MIN(pr.posting_date) FROM `tabPurchase Order Item` poi
+                  JOIN `tabPurchase Receipt Item` pri ON pri.purchase_order_item = poi.name
+                  JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent AND pr.docstatus = 1 AND pr.is_return = 0
+                 WHERE poi.sales_order = so.name AND poi.item_code = soi.item_code) AS received_on,
+               {_CANCELLED_HELD} AS cancelled
         FROM `tabSales Order Item` soi
         JOIN `tabSales Order` so ON so.name = soi.parent
         LEFT JOIN `tabItem` i ON i.name = soi.item_code
-        WHERE soi.supplier IN %(sups)s AND so.docstatus = 1 AND {_RETURNED}
+        WHERE soi.supplier IN %(sups)s AND so.docstatus = 1 AND ({_RETURNED} OR {_CANCELLED_HELD})
           AND so.transaction_date >= CURDATE() - INTERVAL %(days)s DAY
         ORDER BY so.transaction_date""", {"sups": tuple(sups), "days": _ALLOC_DAYS}, as_dict=True)
     lines = []
     for r in rows:
         qty = cint(r.returned_qty or r.ordered or 0)
-        if not r.returned_on or qty <= 0:
+        # A cancelled order "came back" the day its piece reached us; with no
+        # receipt the supplier never delivered it, so nothing is owed.
+        back = r.returned_on or (r.received_on if r.cancelled else None)
+        if not back or qty <= 0:
             continue
         lines.append({"r": r, "supplier": r.supplier, "so": r.so, "itemCode": r.item_code,
-                      "qty": qty, "returnedOn": str(r.returned_on), "covered": 0, "by": []})
+                      "qty": qty, "returnedOn": str(back), "covered": 0, "by": []})
     _allocate(lines)
     closes = _manual_closes(sups)
     since = str(frappe.utils.add_days(frappe.utils.nowdate(), -_SHOW_DAYS))
@@ -114,12 +135,17 @@ def _waiting_lines(supplier=None, covered=None):
             l["by"].append({"doc": man["doc"] or man["name"], "qty": take, "so": l["so"],
                             "date": man["at"], "manual": man["name"], "action": man["action"],
                             "note": man["note"], "who": man["who"]})
-        if str(r.transaction_date) < since:
+        # An old line still owed stays on the counter: the supplier portal
+        # lists it "whatever the date" (#142284, Oct 2025, owed for 392 days
+        # was missing here). Only the "already handed back" list is cut.
+        old = str(r.transaction_date) < since
+        if old and left <= 0:
             continue
         base = {"supplier": r.supplier, "so": r.so, "itemCode": r.item_code,
                 "name": r.item_name or r.item_code, "sku": (r.sku or "").strip(),
-                "image": r.image or "", "returnedOn": l["returnedOn"], "returnedTo": r.returned_to or ""}
-        if covered is not None and l["by"] and any(b["so"] != l["so"] or b.get("manual") for b in l["by"]):
+                "image": r.image or "", "returnedOn": l["returnedOn"], "returnedTo": r.returned_to or "",
+                "cancelled": bool(r.cancelled and not r.returned_on)}
+        if covered is not None and not old and l["by"] and any(b["so"] != l["so"] or b.get("manual") for b in l["by"]):
             covered.append(dict(base, qty=l["qty"] - max(left, 0), by=l["by"]))
         if left <= 0:
             continue
@@ -132,7 +158,13 @@ def _waiting_lines(supplier=None, covered=None):
                         origItem=r.orig_pri if orig else None,
                         returnable=bool(orig) and flt(orig.qty) - flt(orig.returned_qty or 0) > 0))
     _attach_sources(out)
-    return out
+    # A cancelled line is listed only while its piece is still on the book in
+    # a return bin or the cross-dock bin. Measured 2026-12-07: of 62 such lines
+    # only 12 had one; the rest left long ago (re-sold on another order, or
+    # handed back without a receipt), and a counter full of "no stock" lines
+    # hides the pieces that are really there. A returned parcel is different:
+    # the customer sent it back, so a missing one is a question to answer.
+    return [l for l in out if not l["cancelled"] or l["source"]]
 
 
 # Lines are allocated over two years, shown over one: a return can only be
@@ -217,15 +249,24 @@ def _attach_sources(lines):
     if not items:
         return
     bins = {}
-    for b in frappe.db.sql("""SELECT item_code, warehouse, actual_qty FROM `tabBin`
+    for b in frappe.db.sql("""SELECT item_code, warehouse, actual_qty, reserved_qty FROM `tabBin`
                               WHERE item_code IN %s AND actual_qty > 0""", (tuple(items),), as_dict=True):
-        bins.setdefault(b.item_code, {})[b.warehouse] = flt(b.actual_qty)
+        # In the cross-dock bin, a unit reserved for a live order is that
+        # customer's piece, not the cancelled one.
+        q = flt(b.actual_qty) - (flt(b.reserved_qty) if b.warehouse == CROSSDOCK_WH else 0)
+        if q > 0:
+            bins.setdefault(b.item_code, {})[b.warehouse] = q
     used = {}
     for l in lines:
         have = bins.get(l["itemCode"], {})
         src = None
         cands = [RETURN_WH] + ([l["returnedTo"]] if _is_return_bin(l["returnedTo"]) else []) \
             + sorted([w for w in have if _is_return_bin(w)], key=lambda w: -have[w])
+        # A cancelled order's piece was received into the cross-dock staging
+        # bin and never left it (#271650: 1 in Cross-dock - JM). That bin is
+        # not sellable stock, so it may hand back too — after the return bins.
+        if l.get("cancelled"):
+            cands.append(CROSSDOCK_WH)
         for wh in cands:
             if wh and have.get(wh, 0) - used.get((l["itemCode"], wh), 0) >= l["qty"]:
                 src = wh

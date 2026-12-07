@@ -767,6 +767,8 @@ export default {
     notePh: "Note (facultatif)",
     back: "retour",
     noReceipt: "Sans réception — service achats",
+    cancelled: "Annulée — jamais expédiée",
+    receivedOn: "reçu le",
     noStock: "Pas dans un emplacement retour",
     elsewhere: "Pas dans un emplacement retour — se trouve en",
     needCollector: "Indiquez qui récupère",
