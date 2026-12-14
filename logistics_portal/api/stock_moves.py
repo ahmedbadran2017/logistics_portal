@@ -139,7 +139,55 @@ def move_boot():
         },
         "slowWh": SLOW_WH,
         "recent": _recent_moves(12),
+        "atSea": _containers_at_sea(),
+        "canLand": _can_land(),
     }
+
+
+# --- A container lands --------------------------------------------------------
+# Arrival is the warehouse tree (see _CONTAINER_LIKE): a container moves from
+# under In Transit to under the Moroccan floor. Nobody remembered to do that
+# on the Desk: Container 24 waited in October, and Containers 29 and 30 were
+# in Casablanca on 2026-12-14 with 6,250 units this screen could not touch.
+# So the screen lists the containers still at sea and a manager says "it
+# arrived" here, one click, no Desk.
+LANDED_PARENT = "Soft Warehouse - JM"
+
+
+def _can_land():
+    from logistics_portal.api.auth import resolve_role
+    return resolve_role(frappe.session.user) == "manager"
+
+
+def _containers_at_sea():
+    """Containers still filed under In Transit that hold stock."""
+    return [{"warehouse": r.name, "label": r.name.replace(" - JM", ""), "items": int(r.items),
+             "units": int(r.units)} for r in frappe.db.sql(
+        """SELECT w.name, COUNT(b.name) items, SUM(b.actual_qty) units
+           FROM `tabWarehouse` w JOIN `tabBin` b ON b.warehouse = w.name AND b.actual_qty > 0
+           WHERE w.name LIKE %s AND w.parent_warehouse = %s AND w.is_group = 0 AND w.disabled = 0
+           GROUP BY w.name ORDER BY w.name""", (_CONTAINER_LIKE, _IN_TRANSIT_WH), as_dict=True)]
+
+
+@frappe.whitelist(methods=["POST"])
+def container_arrived(warehouse):
+    """A manager says the container is in Morocco: re-file it under the
+    floor, so it becomes a source on this screen (unload only, never a
+    target: Container% stays blocked as a destination)."""
+    if not _can_land():
+        frappe.throw("Only a manager marks a container as arrived.", frappe.PermissionError)
+    warehouse = (warehouse or "").strip()
+    w = frappe.db.get_value("Warehouse", warehouse, ["name", "parent_warehouse", "is_group"], as_dict=True)
+    if not w or w.is_group or not warehouse.startswith("Container"):
+        frappe.throw("Not a container warehouse.")
+    if w.parent_warehouse != _IN_TRANSIT_WH:
+        return {"ok": True, "already": True, "warehouse": warehouse}
+    doc = frappe.get_doc("Warehouse", warehouse)
+    doc.parent_warehouse = LANDED_PARENT
+    doc.save()  # the tree (lft/rgt) follows on save
+    doc.add_comment("Comment", f"Arrived in Morocco: moved from {_IN_TRANSIT_WH} to {LANDED_PARENT} "
+                               f"from Move Stock by {frappe.session.user}.")
+    return {"ok": True, "warehouse": warehouse, "atSea": _containers_at_sea()}
 
 
 @frappe.whitelist()

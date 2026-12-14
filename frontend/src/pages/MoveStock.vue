@@ -21,6 +21,24 @@
       </div>
     </header>
 
+    <!-- Containers still filed as at sea. A manager says "arrived" and the
+         container becomes a source here (stock_moves.container_arrived). -->
+    <div v-if="boot && boot.atSea && boot.atSea.length" class="rounded-2xl bg-sky-50 ring-1 ring-sky-200/70 p-4">
+      <div class="text-[12.5px] font-semibold text-sky-900">{{ t('mv.atSeaTitle') }}</div>
+      <div class="text-[11.5px] text-sky-800/80 mt-0.5 mb-2">{{ t(boot.canLand ? 'mv.atSeaSub' : 'mv.atSeaSubAsk') }}</div>
+      <div class="space-y-1.5">
+        <div v-for="c in boot.atSea" :key="c.warehouse" class="flex items-center gap-3 bg-white rounded-xl ring-1 ring-sky-200/70 px-3 py-2">
+          <Icon name="boxes" :size="16" class="text-sky-700 flex-shrink-0" />
+          <span class="text-[13px] font-semibold text-stone-900">{{ c.label }}</span>
+          <span class="text-[12px] text-stone-500 tabular-nums">{{ c.items }} {{ t('consol.items') }} · {{ c.units }} {{ t('recv.units') }}</span>
+          <button v-if="boot.canLand" class="ms-auto h-9 px-3 rounded-lg text-[12px] font-semibold bg-sky-700 text-white hover:bg-sky-800 disabled:opacity-50"
+                  :disabled="landing === c.warehouse" @click="land(c)">
+            {{ landing === c.warehouse ? '…' : t('mv.landBtn') }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Scanner -->
     <div class="bg-white rounded-2xl ring-1 ring-stone-200/70 p-4">
       <ScanInput ref="scanner" :placeholder="t('mv.scanPh')" @scan="onScan" />
@@ -322,6 +340,24 @@ const targetValid = computed(() =>
 const canMove = computed(() =>
   !!current.value && !!source.value && targetValid.value &&
   target.value !== source.value && qty.value >= 1 && qty.value <= sourceQty.value);
+
+const landing = ref("");
+async function land(c) {
+  if (!window.confirm(t('mv.landConfirm').replace('{c}', c.label).replace('{n}', c.units))) return;
+  landing.value = c.warehouse;
+  try {
+    const r = await apiPost("stock_moves.container_arrived", { warehouse: c.warehouse });
+    success(t('mv.landedOk').replace('{c}', c.label));
+    if (boot.value) boot.value.atSea = r.atSea || boot.value.atSea.filter((x) => x.warehouse !== c.warehouse);
+    await loadBoot();
+    parked.value = [];
+    if (current.value) await onScan(current.value.sku || current.value.itemCode);
+  } catch (e) {
+    warn(t("mv.loadFail"), String(e.message || e));
+  } finally {
+    landing.value = "";
+  }
+}
 
 async function loadBoot() {
   try {
