@@ -24,3 +24,11 @@ metadata:
 
 **Goods In routing BUILT 2026-10-01 (commit 0e3f589, needs deploy):** `purchasing._routes()` fixes the bin per item — consignment item → its CN section (via `sections_for`), whatever the typed target; a CN section typed as target for non-consignment items is refused. Measured before: since 2026-08-01, 1,271u received into Receiving and **989u straight onto OUR shelves** (D3C, D2C, C4C, H12B) — mixed stock. Item owner == PO supplier on every row.
 **Surprise:** consignment suppliers have **3,734 open per-order POs** (`#<order>-<supplier>-JM`, 4,667 lines, many from old orders like #135266) — they buy per sold order like cross-dock, not by stock request. Unexamined: are these stale, and should a per-order consignment piece also be reserved for its order?
+
+## Hybrid per-order pieces in a section (2026-12-15)
+A Hybrid supplier (Awani) is bought per order, but Goods In receives the piece into
+its section `CN - Awani - JM`, not Cross-dock. Until `picking._section_claims` the
+section had no owner per piece and the next order took it (#279427's DM7730 left on
+#279813 the same night). The section claim mirrors the Cross-dock claim: receipts on the
+order's PO into the section, less what that order shipped or has on a draft list from
+it, capped by the bin. Unowned section stock stays common stock (no "waiting" rule).

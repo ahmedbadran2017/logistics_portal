@@ -1387,6 +1387,12 @@ def _insert_one(sos, picker=None):
     # (#268660 written against SAL-ORD-2026-04550's piece, PL-56931).
     xd_claim, xd_free, xd_waiting = _crossdock_split(codes)
     xd_claim, xd_free = dict(xd_claim), dict(xd_free)
+    # The same for a piece bought for one order and received into its
+    # supplier's section (see _section_claims): it goes to its order; other
+    # orders take only what the section holds beyond every claim.
+    cn_claim, cn_free = _section_claims(codes)
+    cn_claim, cn_free = dict(cn_claim), dict(cn_free)
+    cn_held = {(code, wh) for (_s, code, wh) in cn_claim}
 
     for so in sos:
         rows_for_order, unplaceable = [], None
@@ -1406,6 +1412,10 @@ def _insert_one(sos, picker=None):
                     # Its own piece first: taking a shelf unit instead would
                     # leave the received piece owned by nobody.
                     cands.sort(key=lambda c: c["bin"] != _CROSSDOCK_WH)
+                own_cn = [wh for (s_, c_, wh), q in cn_claim.items()
+                          if s_ == so.name and c_ == it.item_code and q > 0]
+                if own_cn:
+                    cands.sort(key=lambda c: c["bin"] not in own_cn)
                 for c in cands:
                     if pending <= 0:
                         break
@@ -1415,12 +1425,21 @@ def _insert_one(sos, picker=None):
                         mine = xd_claim.get(key, 0)
                         spare = 0 if key in xd_waiting else xd_free.get(it.item_code, 0)
                         take = min(take, mine + spare)
+                    cn_key = (so.name, it.item_code, c["bin"])
+                    if (it.item_code, c["bin"]) in cn_held:
+                        take = min(take, cn_claim.get(cn_key, 0)
+                                   + cn_free.get((it.item_code, c["bin"]), 0))
                     if take <= 0:
                         continue
                     if c["bin"] == _CROSSDOCK_WH:
                         from_mine = min(take, xd_claim.get(key, 0))
                         xd_claim[key] = xd_claim.get(key, 0) - from_mine
                         xd_free[it.item_code] = xd_free.get(it.item_code, 0) - (take - from_mine)
+                    if (it.item_code, c["bin"]) in cn_held:
+                        from_mine = min(take, cn_claim.get(cn_key, 0))
+                        cn_claim[cn_key] = cn_claim.get(cn_key, 0) - from_mine
+                        cn_free[(it.item_code, c["bin"])] = \
+                            cn_free.get((it.item_code, c["bin"]), 0) - (take - from_mine)
                     left[(it.item_code, c["bin"])] = have - take
                     rows_for_line.append((c["bin"], take))
                     pending -= take
@@ -1746,10 +1765,99 @@ def _crossdock_split(item_codes):
     return claims, unowned, waiting
 
 
+_SECTION_LIKE = "CN - %"
+
+
+def _section_claims(item_codes):
+    """({(so, code, section): units}, {(code, section): unowned units}) —
+    the Cross-dock claim, for a piece bought for one order but received into
+    its supplier's consignment section.
+
+    A Hybrid supplier (Awani) is bought per order like Cross-dock, but Goods
+    In routes the piece to its section CN - Awani - JM, and nothing there
+    said whose it was: the next order wanting the item picked it. Measured
+    2026-12-15: #279427's DM7730 was received on 12-02 14:38 (MAT-PRE-2026-
+    06162) and left that night on #279813; the next two received for
+    SAL-ORD-2026-07160 and #281771 went to #280868 and #282490. Of 112 live
+    lines whose own piece was received into a section in 30 days, 40 found
+    the section empty; over 60 days 86 lines are owed and only 43 still
+    have their piece on the shelf. Same rule as Cross-dock, read from the documents:
+    received there on the order's PO, less what the order shipped or has on
+    a draft list FROM that section, capped by what the section holds, oldest
+    receipt first. Only live confirmed orders hold a claim. Unowned section
+    stock stays common stock — the supplier's placed goods are sold to
+    anyone, so no "waiting" rule here."""
+    codes = tuple({c for c in (item_codes or []) if c})
+    if not codes:
+        return {}, {}
+    since = str(frappe.utils.add_days(frappe.utils.nowdate(), -60))
+    rec = frappe.db.sql(
+        """SELECT poi.sales_order AS so, pri.item_code AS code, pri.warehouse AS wh,
+                  SUM(pri.stock_qty) AS q, MIN(pr.creation) AS at
+           FROM `tabPurchase Receipt Item` pri
+           JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent
+           JOIN `tabPurchase Order Item` poi ON poi.name = pri.purchase_order_item
+           JOIN `tabSales Order` so ON so.name = poi.sales_order
+           WHERE pr.docstatus = 1 AND pr.is_return = 0 AND pri.warehouse LIKE %s
+             AND pri.item_code IN %s AND pr.posting_date >= %s
+             AND so.docstatus = 1 AND so.custom_sales_status = 'Confirmed'
+             AND so.status NOT IN ('Closed', 'Completed', 'Cancelled', 'On Hold')
+           GROUP BY poi.sales_order, pri.item_code, pri.warehouse""",
+        (_SECTION_LIKE, codes, since), as_dict=True)
+    if not rec:
+        return {}, {}
+    sos = tuple({r.so for r in rec})
+    gone = {}
+    for r in frappe.db.sql(
+            """SELECT dni.against_sales_order AS so, dni.item_code AS code, dni.warehouse AS wh,
+                      SUM(dni.stock_qty) AS q
+               FROM `tabDelivery Note Item` dni JOIN `tabDelivery Note` d ON d.name = dni.parent
+               WHERE d.docstatus = 1 AND d.is_return = 0 AND dni.warehouse LIKE %s
+                 AND dni.against_sales_order IN %s AND dni.item_code IN %s
+               GROUP BY dni.against_sales_order, dni.item_code, dni.warehouse""",
+            (_SECTION_LIKE, sos, codes), as_dict=True):
+        gone[(r.so, r.code, r.wh)] = gone.get((r.so, r.code, r.wh), 0) + flt(r.q)
+    for r in frappe.db.sql(
+            """SELECT pli.sales_order AS so, pli.item_code AS code, pli.warehouse AS wh,
+                      SUM(pli.stock_qty) AS q
+               FROM `tabPick List Item` pli JOIN `tabPick List` p ON p.name = pli.parent
+               WHERE p.docstatus = 0 AND pli.warehouse LIKE %s
+                 AND pli.sales_order IN %s AND pli.item_code IN %s
+               GROUP BY pli.sales_order, pli.item_code, pli.warehouse""",
+            (_SECTION_LIKE, sos, codes), as_dict=True):
+        gone[(r.so, r.code, r.wh)] = gone.get((r.so, r.code, r.wh), 0) + flt(r.q)
+    pairs = {(r.code, r.wh) for r in rec}
+    room = {pair: 0.0 for pair in pairs}
+    for r in frappe.db.sql(
+            """SELECT item_code, warehouse, actual_qty FROM `tabBin`
+               WHERE warehouse LIKE %s AND item_code IN %s""", (_SECTION_LIKE, codes)):
+        if (r[0], r[1]) in room:
+            room[(r[0], r[1])] = flt(r[2])
+    for r in frappe.db.sql(
+            """SELECT pli.item_code, pli.warehouse, SUM(pli.stock_qty) FROM `tabPick List Item` pli
+               JOIN `tabPick List` p ON p.name = pli.parent
+               WHERE p.docstatus = 0 AND pli.warehouse LIKE %s AND pli.item_code IN %s
+               GROUP BY pli.item_code, pli.warehouse""", (_SECTION_LIKE, codes)):
+        if (r[0], r[1]) in room:
+            room[(r[0], r[1])] -= flt(r[2])
+    claims = {}
+    for r in sorted(rec, key=lambda x: str(x.at)):
+        q = flt(r.q) - gone.get((r.so, r.code, r.wh), 0)
+        take = min(q, max(room.get((r.code, r.wh), 0), 0))
+        if take > 0:
+            claims[(r.so, r.code, r.wh)] = take
+            room[(r.code, r.wh)] -= take
+    return claims, {k: v for k, v in room.items() if v > 1e-9}
+
+
 def _with_claims(sre, item_codes):
-    """Reservations plus Cross-dock claims: one unit is one hold, so an order's
-    hold on an item is the larger of its reservation and its claim."""
-    for k, q in _crossdock_claims(item_codes).items():
+    """Reservations plus Cross-dock and section claims: one unit is one hold,
+    so an order's hold on an item is the larger of its reservation and its
+    claims."""
+    held = dict(_crossdock_claims(item_codes))
+    for (so, code, _wh), q in _section_claims(item_codes)[0].items():
+        held[(so, code)] = held.get((so, code), 0) + q
+    for k, q in held.items():
         if q > sre.get(k, 0):
             sre[k] = q
     return sre
