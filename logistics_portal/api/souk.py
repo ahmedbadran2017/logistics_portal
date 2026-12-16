@@ -109,6 +109,10 @@ DEFAULT_SETTINGS = {
     "launchDays": 5,
     # Receiving: pieces of each new product that go to the studio first.
     "studioSamples": 3,
+    # Receiving: pieces the stall still owes but promised to bring ("coming
+    # later") keep the purchase open; past this many days they show as late
+    # on the receiving queue and the money screen (Ahmed's plan, 2026-12-16).
+    "laterDays": 3,
     # The selling price is a formula (Ahmed 2026-11-20): cost HT + margin %,
     # + TVA % on the total, rounded UP to the whole dirham.
     "priceMargin": 50,
@@ -558,6 +562,8 @@ def _clean_settings(s, cur):
         out["launchDays"] = _as_int(s.get("launchDays"), "The launch target (days)", 1, 60)
     if "studioSamples" in s:
         out["studioSamples"] = _as_int(s.get("studioSamples"), "Studio samples", 0, 10)
+    if "laterDays" in s:
+        out["laterDays"] = _as_int(s.get("laterDays"), "Coming later: late after (days)", 1, 30)
     if "priceMargin" in s:
         out["priceMargin"] = _as_int(s.get("priceMargin"), "The margin (%)", 0, 500)
     if "priceVat" in s:
@@ -2890,6 +2896,23 @@ def _parts_done(outcome_raw):
     return out.get("parts") or {}
 
 
+# "Coming later" (2026-12-16): a short piece the stall promised to bring is
+# neither received nor owed. The part stays open — back on the receiving
+# queue with its age — until the pieces come (a second receipt) or somebody
+# says they will not (later_to_debt: then the stall owes them).
+def _later_open(entry):
+    return any(cint(v) > 0 for v in ((entry or {}).get("later") or {}).values())
+
+
+def _stall_wa(supplier):
+    from logistics_portal.api.souk_stalls import _clean_phone, _wa
+    return _wa(_clean_phone(frappe.db.get_value("Supplier", supplier, "mobile_no") or ""))
+
+
+def _part_closed(done, key):
+    return key in done and not _later_open(done[key])
+
+
 def _part_amount(lines, codes):
     return round(sum(flt(l.qty) * flt(l.rate) for l in lines if l.item_code in codes), 2)
 
@@ -2908,24 +2931,41 @@ def receive_queue():
               AND po.status NOT IN ('Closed', 'Completed', 'Cancelled')
             ORDER BY po.creation""", as_dict=True)
     out = []
+    late_days = cint(settings().get("laterDays") or 3)
+    phones = {}
+    if rows:
+        from logistics_portal.api.souk_stalls import _clean_phone, _wa
+        phones = {n: _wa(_clean_phone(m or "")) for n, m in frappe.db.sql(
+            "SELECT name, mobile_no FROM `tabSupplier` WHERE name IN %s",
+            (tuple({r.supplier for r in rows}),))}
     for r in rows:
         lines = _po_lines_for(r.name)
+        sku = {l.item_code: l.sku or l.item_code for l in lines}
         parts = _po_parts(r.name, lines)
         done = _parts_done(r.outcome)
         single = len(parts) == 1
         for pt in parts:
-            if pt["key"] in done:
+            d = done.get(pt["key"])
+            if d and not _later_open(d):
                 continue
             c = pt["card"]
+            lat = {k: v for k, v in ((d or {}).get("later") or {}).items() if cint(v) > 0}
+            since = (d or {}).get("laterSince") or ""
+            age = (getdate(nowdate()) - getdate(since)).days if since else 0
             out.append({"po": r.name, "part": pt["key"], "stall": r.supplier,
                         "amount": _part_amount(lines, pt["codes"]), "date": str(r.transaction_date),
                         "trip": r.trip or "", "product": c.name if c else (r.product or "" if single else ""),
                         "title": c.title if c else (r.title or "" if single else ""),
                         "image": c.ref_image if c else (r.ref_image or "" if single else ""),
                         "again": pt["key"] == AGAIN_PART, "lines": len(pt["codes"]),
-                        "units": cint(sum(flt(l.qty) for l in lines if l.item_code in pt["codes"])),
-                        "basket": len(parts), "basketLeft": len([x for x in parts if x["key"] not in done])})
-    return {"rows": out}
+                        "units": sum(cint(v) for v in lat.values()) if lat
+                        else cint(sum(flt(l.qty) for l in lines if l.item_code in pt["codes"])),
+                        "basket": len(parts), "basketLeft": len([x for x in parts if not _part_closed(done, x["key"])]),
+                        "later": sum(cint(v) for v in lat.values()), "laterSince": since, "laterAge": age,
+                        "laterLate": bool(lat) and age >= late_days,
+                        "laterLines": [{"sku": sku.get(k) or k, "n": cint(v)} for k, v in lat.items() if cint(v) > 0],
+                        "wa": phones.get(r.supplier, "")})
+    return {"rows": out, "laterDays": late_days}
 
 
 @frappe.whitelist()
@@ -2954,15 +2994,22 @@ def receive_boot(po, part=None):
             sizes[v.get("itemCode")] = v.get("sizeLabel") or ""
     s = settings()
     lines = []
+    prior = done.get(pt["key"]) if pt else None
+    later = {k: cint(v) for k, v in ((prior or {}).get("later") or {}).items() if cint(v) > 0}
+    owed_qty = (prior or {}).get("owedQty") or {}
     for l in all_lines:
         if pt and l.item_code not in pt["codes"]:
+            continue
+        if later and l.item_code not in later:
             continue
         uom = (l.weight_uom or "Kg").lower()
         # Grams for the screen, whatever unit the item was weighed in (the
         # server takes any weight > 0 as already weighed).
         kg = flt(l.kg) * {"kg": 1, "kilogram": 1, "": 1, "g": 0.001, "gram": 0.001, "gm": 0.001}.get(uom, 0)
         lines.append({"itemCode": l.item_code, "sku": l.sku or l.item_code, "label": labels.get(l.item_code) or l.item_name,
-                      "ordered": flt(l.qty), "already": flt(l.received_qty), "rate": flt(l.rate),
+                      # "already" = what can no longer come: received, or owed by the stall.
+                      "ordered": flt(l.qty), "already": flt(l.received_qty) + cint(owed_qty.get(l.item_code)),
+                      "rate": flt(l.rate),
                       "grams": round(kg * 1000) if kg else None, "color": colors.get(l.item_code, ""),
                       "size": sizes.get(l.item_code, "")})
     first_variant = lines[0]["itemCode"] if lines else ""
@@ -2970,9 +3017,13 @@ def receive_boot(po, part=None):
     fill = _shelf_fill(shelves)
     return {
         "po": h.name, "stall": h.supplier, "trip": h.custom_souk_trip,
-        "done": h.custom_souk_received or (((done.get(pt["key"]) or {}).get("pr") or "") if pt else ""),
+        "done": h.custom_souk_received or (((done.get(pt["key"]) or {}).get("pr") or "")
+                                           if pt and _part_closed(done, pt["key"]) else ""),
+        "laterRound": bool(later), "laterSince": (prior or {}).get("laterSince") or "",
+        "wa": _stall_wa(h.supplier),
+        "laterDays": cint(s.get("laterDays") or 3),
         "part": pt["key"] if pt else "", "again": bool(pt and pt["key"] == AGAIN_PART),
-        "parts": [{"key": x["key"], "title": x["card"].title if x["card"] else "", "done": x["key"] in done,
+        "parts": [{"key": x["key"], "title": x["card"].title if x["card"] else "", "done": _part_closed(done, x["key"]),
                    "lines": len(x["codes"])} for x in parts],
         "closed": h.status in ("Closed", "Completed"),
         "product": prod.name if prod else "", "title": prod.title if prod else "",
@@ -3016,8 +3067,11 @@ def receive(po, payload):
     pt = _pick_part(parts, done, p.get("part"))
     if not pt:
         frappe.throw("Nothing left to receive on this purchase.")
-    if pt["key"] in done:
-        frappe.throw(f"Already received ({done[pt['key']].get('pr')}).")
+    prior = done.get(pt["key"])
+    if prior and not _later_open(prior):
+        frappe.throw(f"Already received ({prior.get('pr')}).")
+    later_due = {k: cint(v) for k, v in ((prior or {}).get("later") or {}).items() if cint(v) > 0}
+    owed_before = (prior or {}).get("owedQty") or {}
     if h.docstatus != 1 or h.status in ("Closed", "Completed", "Cancelled"):
         frappe.throw("That PO is not open.")
     target = (p.get("target") or "").strip()
@@ -3025,7 +3079,8 @@ def receive(po, payload):
         frappe.throw("Choose a shelf: a sellable bin that is on Shopify.")
     studio = {k: cint(v) for k, v in (p.get("studio") or {}).items() if cint(v) > 0}
 
-    po_lines = {l.item_code: l for l in all_lines if l.item_code in pt["codes"]}
+    po_lines = {l.item_code: l for l in all_lines if l.item_code in pt["codes"]
+                and (not later_due or l.item_code in later_due)}
     counted = {}
     for ln in p.get("lines") or []:
         code = ln.get("itemCode")
@@ -3033,8 +3088,8 @@ def receive(po, payload):
             frappe.throw(f"{code} is not on this purchase.")
         br = ln.get("broken") or {}
         c = {"good": cint(ln.get("good")), **{w: cint(br.get(w)) for w in BROKEN_WHERE},
-             "grams": flt(ln.get("grams"))}
-        if min(c["good"], *(c[w] for w in BROKEN_WHERE)) < 0:
+             "later": cint(ln.get("later")), "grams": flt(ln.get("grams"))}
+        if min(c["good"], c["later"], *(c[w] for w in BROKEN_WHERE)) < 0:
             frappe.throw("Counts cannot be negative.")
         counted[code] = c
     if not counted:
@@ -3045,20 +3100,24 @@ def receive(po, payload):
     if bad_w:
         frappe.throw("A weight must be between 1 and 100000 grams: " + ", ".join(bad_w))
     nothing_came = not any(c["good"] + c["transport"] + c["warehouse"] + c["supplier"] for c in counted.values())
-    if nothing_came and not cint(p.get("nothingCame")):
+    any_later = any(c["later"] for c in counted.values())
+    if nothing_came and not any_later and not cint(p.get("nothingCame")):
         frappe.throw("Nothing counted. If nothing arrived at all, confirm it as fully short.")
 
-    rows, outcome, owed, owed_lines = [], [], 0.0, {}
+    rows, outcome, owed, owed_lines, later = [], [], 0.0, {}, {}
     for code, l in po_lines.items():
-        c = counted.get(code) or {"good": 0, "supplier": 0, "transport": 0, "warehouse": 0, "grams": 0}
-        pending = flt(l.qty) - flt(l.received_qty)
+        c = counted.get(code) or {"good": 0, "supplier": 0, "transport": 0, "warehouse": 0, "later": 0, "grams": 0}
+        # What can still come: bought − received − what the stall already owes.
+        pending = flt(l.qty) - flt(l.received_qty) - cint(owed_before.get(code))
         arrived = c["good"] + c["supplier"] + c["transport"] + c["warehouse"]
-        if arrived > pending:
-            frappe.throw(f"{l.sku or code}: {arrived} counted, only {int(pending)} were bought.")
+        if arrived + c["later"] > pending:
+            frappe.throw(f"{l.sku or code}: {arrived + c['later']} counted, only {int(pending)} can still come.")
         smp = studio.get(code, 0)
         if smp > c["good"]:
             frappe.throw(f"{l.sku or code}: more studio samples than good pieces.")
-        short = int(pending - arrived)
+        short = int(pending - arrived - c["later"])
+        if c["later"]:
+            later[code] = c["later"]
         base = {"rate": flt(l.rate), "uom": l.uom, "conversion_factor": flt(l.cf or 1),
                 "purchase_order": po, "purchase_order_item": l.po_item, "item_code": code}
         if c["good"] - smp > 0:
@@ -3072,7 +3131,7 @@ def receive(po, payload):
             owed += stall_qty * flt(l.rate)
             owed_lines[code] = stall_qty
         outcome.append({"itemCode": code, "sku": l.sku or code, "ordered": int(pending), "good": c["good"],
-                        "studio": smp, "short": short, "brokenSupplier": c["supplier"],
+                        "studio": smp, "short": short, "later": c["later"], "brokenSupplier": c["supplier"],
                         "brokenTransport": c["transport"], "brokenWarehouse": c["warehouse"],
                         "rate": flt(l.rate)})
     owed = round(owed, 2)
@@ -3084,13 +3143,14 @@ def receive(po, payload):
         pr = _post_receipt(h, po, target, rows, p.get("note"))
     s = settings()
     notes = []
-    if not rows:
+    if not rows and not later:
         notes.append("Nothing of ours arrived: no receipt, the stall owes the whole purchase.")
+    freight = _clean_freight(p.get("freight"))
     want = cint(p.get("labels", 1))
     mode = "here" if p.get("labelsMode") == "here" else "station"
     return _after_receive(h, po, pr, target, rows, outcome, owed, owed_lines, counted, studio, s, notes,
                           want and mode == "station", print_here=want and mode == "here",
-                          part=pt, parts=parts, done=done)
+                          part=pt, parts=parts, done=done, later=later, freight=freight)
 
 
 def _pick_part(parts, done, key):
@@ -3099,7 +3159,24 @@ def _pick_part(parts, done, key):
         if not pt:
             frappe.throw("That product is not on this purchase.")
         return pt
-    return next((x for x in parts if x["key"] not in done), parts[0] if parts else None)
+    return next((x for x in parts if not _part_closed(done, x["key"])), parts[0] if parts else None)
+
+
+FREIGHT_BY = ("custody", "us", "stall")
+
+
+def _clean_freight(f):
+    """What bringing this delivery cost (optional): {amount, by}. by = who
+    paid it — custody (the buyer's cash), us (the accountant pays the
+    carrier), stall (in the stall's price: nothing to add)."""
+    f = f if isinstance(f, dict) else {}
+    amount = round(flt(f.get("amount")), 2)
+    by = f.get("by") if f.get("by") in FREIGHT_BY else ""
+    if amount < 0 or amount > 100000:
+        frappe.throw("Transport: an amount between 0 and 100,000 MAD.")
+    if amount and not by:
+        frappe.throw("Transport: say who paid it.")
+    return {"amount": amount, "by": by} if amount and by != "stall" else None
 
 
 def _post_receipt(h, po, target, rows, note):
@@ -3151,11 +3228,12 @@ def guard_souk_receipt(doc, method=None):
 
 
 def _after_receive(h, po, pr, target, rows, outcome, owed, owed_lines, counted, studio, s, notes, want_labels,
-                   print_here=False, part=None, parts=None, done=None):
+                   print_here=False, part=None, parts=None, done=None, later=None, freight=None):
     parts = parts or [{"key": AGAIN_PART, "card": None, "codes": [o["itemCode"] for o in outcome]}]
     part = part or parts[0]
     done = dict(done or {})
-    last = all(x["key"] in done or x["key"] == part["key"] for x in parts)
+    prior = done.get(part["key"]) or {}
+    later = {k: cint(v) for k, v in (later or {}).items() if cint(v) > 0}
     pr_name = pr.name if pr else "NONE"
     # Our breakage leaves the books into its own account — or waits for one.
     write_offs = []
@@ -3179,14 +3257,10 @@ def _after_receive(h, po, pr, target, rows, outcome, owed, owed_lines, counted, 
         se.submit()
         write_offs.append(se.name)
 
-    debit_note = ""
-    if owed_lines:
-        pi = _po_invoice(po)
-        if pi:
-            debit_note = _make_debit_note(pi, owed_lines, po)
-        else:
-            notes.append(f"The stall owes {owed:,.2f} MAD — no invoice in the books yet, "
-                         "the accountant posts the Debit Note with the invoice.")
+    debit_note = _owed_in_books(po, owed_lines, owed, notes)
+    if later:
+        notes.append(f"{sum(later.values())} piece(s) come later: the purchase stays open "
+                     f"until they arrive or are declared not coming.")
 
     # Weights: entered in grams, stored in kg (the catalogue is Kg).
     for code, c in counted.items():
@@ -3194,31 +3268,27 @@ def _after_receive(h, po, pr, target, rows, outcome, owed, owed_lines, counted, 
             frappe.db.set_value("Item", code, {"weight_per_unit": round(c["grams"] / 1000.0, 4),
                                                "weight_uom": "Kg"})
 
-    done[part["key"]] = {"pr": pr_name, "owed": owed, "debitNote": debit_note, "lines": outcome,
-                         "target": target, "writeOffs": write_offs, "notes": notes,
-                         "by": frappe.session.user, "at": str(now_datetime())[:16]}
-    every = [done[x["key"]] for x in parts if x["key"] in done]
-    total_owed = round(sum(flt(d.get("owed")) for d in every), 2)
-    prs = [d["pr"] for d in every if d.get("pr") and d["pr"] != "NONE"]
-    frappe.db.set_value("Purchase Order", po, {
-        # Written once the last product of the purchase is in: the queue,
-        # the trip and the stall read it as "received".
-        "custom_souk_received": (prs[-1] if prs else "NONE") if last else "",
-        "custom_souk_owed": total_owed,
-        "custom_souk_debit_note": ", ".join(d["debitNote"] for d in every if d.get("debitNote"))[:140],
-        "custom_souk_outcome": json.dumps({"lines": [ln for d in every for ln in d["lines"]], "target": target,
-                                           "writeOffs": [w for d in every for w in d.get("writeOffs") or []],
-                                           "notes": [n for d in every for n in d.get("notes") or []],
-                                           "by": frappe.session.user, "at": str(now_datetime())[:16],
-                                           **({"parts": done} if len(parts) > 1 else {})},
-                                          ensure_ascii=False),
-    }, update_modified=False)
-    if last and total_owed:
-        # Short or broken at the stall: those pieces never come, so the PO is
-        # closed (only now: the other products still had to be received).
-        h.reload()
-        if h.status not in ("Closed", "Completed"):
-            h.update_status("Closed")
+    receipts = list(prior.get("receipts") or ([prior["pr"]] if prior.get("pr") not in (None, "", "NONE") else []))
+    if pr:
+        receipts.append(pr.name)
+    owed_qty = dict(prior.get("owedQty") or {})
+    for code, q in owed_lines.items():
+        owed_qty[code] = cint(owed_qty.get(code)) + cint(q)
+    freights = list(prior.get("freight") or [])
+    if freight:
+        freights.append({**freight, "pr": pr.name if pr else "", "at": str(nowdate()), "lcv": ""})
+    done[part["key"]] = {
+        "pr": receipts[-1] if receipts else "NONE", "receipts": receipts,
+        "owed": round(flt(prior.get("owed")) + owed, 2), "owedQty": owed_qty,
+        "debitNote": ", ".join(x for x in (prior.get("debitNote"), debit_note) if x),
+        "lines": list(prior.get("lines") or []) + outcome,
+        "target": target or prior.get("target") or "",
+        "writeOffs": list(prior.get("writeOffs") or []) + write_offs,
+        "notes": list(prior.get("notes") or []) + notes,
+        "later": later, "laterSince": (prior.get("laterSince") or str(nowdate())) if later else "",
+        "freight": freights,
+        "by": frappe.session.user, "at": str(now_datetime())[:16]}
+    last, total_owed = _write_parts(h, po, parts, done)
 
     labels = 0
     on_shelf = [(o["itemCode"], o["good"]) for o in outcome if o["good"]]
@@ -3240,6 +3310,7 @@ def _after_receive(h, po, pr, target, rows, outcome, owed, owed_lines, counted, 
                    ("in transport", sum(o["brokenTransport"] for o in outcome)),
                    ("in the warehouse", sum(o["brokenWarehouse"] for o in outcome))) if n)
                + (f" · {sum(o['short'] for o in outcome)} short" if any(o["short"] for o in outcome) else "")
+               + (f" · {sum(later.values())} coming later" if later else "")
                + (f" · {pr.name}" if pr else " · nothing of ours arrived")
                + (f" · the stall owes {owed:,.2f} MAD" + (f" ({debit_note})" if debit_note else "") if owed else "")
                + (f" · {labels} labels" if labels else ""))
@@ -3252,7 +3323,7 @@ def _after_receive(h, po, pr, target, rows, outcome, owed, owed_lines, counted, 
         if d.stage == "bought" and pr:
             # Waiting for the in-house photos: the samples are in the studio.
             _set_stage(d, "photos")
-        elif d.stage == "bought":
+        elif d.stage == "bought" and not later and not receipts:
             # Nothing of ours ever arrived: the card leaves the cycle; the
             # stall's debt stays on the PO.
             _set_stage(d, "dropped", review_note="nothing arrived: the stall owes the whole purchase")
@@ -3264,8 +3335,105 @@ def _after_receive(h, po, pr, target, rows, outcome, owed, owed_lines, counted, 
     return {"ok": True, "receipt": pr_name, "good": good, "owed": owed, "debitNote": debit_note,
             "writeOffs": write_offs, "notes": notes, "labels": labels, "product": product or "",
             "printItems": print_items, "station": _station_state() if labels else None,
+            "later": sum(later.values()),
             "nextParts": [{"key": x["key"], "title": x["card"].title if x["card"] else ""}
                           for x in parts if x["key"] not in done]}
+
+
+def _write_parts(h, po, parts, done):
+    """The PO's souk fields from its parts. Returns (last, total_owed):
+    last = every product is in and nothing is still coming later."""
+    last = all(_part_closed(done, x["key"]) for x in parts)
+    every = [done[x["key"]] for x in parts if x["key"] in done]
+    total_owed = round(sum(flt(d.get("owed")) for d in every), 2)
+    prs = [r for d in every for r in (d.get("receipts") or ([d["pr"]] if d.get("pr") not in (None, "", "NONE") else []))]
+    frappe.db.set_value("Purchase Order", po, {
+        # Written once the last product of the purchase is in: the queue,
+        # the trip and the stall read it as "received".
+        "custom_souk_received": (prs[-1] if prs else "NONE") if last else "",
+        "custom_souk_owed": total_owed,
+        "custom_souk_debit_note": ", ".join(d["debitNote"] for d in every if d.get("debitNote"))[:140],
+        "custom_souk_outcome": json.dumps({"lines": [ln for d in every for ln in d["lines"]],
+                                           "target": next((d.get("target") for d in reversed(every) if d.get("target")), ""),
+                                           "writeOffs": [w for d in every for w in d.get("writeOffs") or []],
+                                           "notes": [n for d in every for n in d.get("notes") or []],
+                                           "by": frappe.session.user, "at": str(now_datetime())[:16],
+                                           # Always kept now: a part can be open (coming later).
+                                           "parts": done},
+                                          ensure_ascii=False),
+    }, update_modified=False)
+    if last and total_owed:
+        # Short or broken at the stall: those pieces never come, so the PO is
+        # closed (only now: the other products still had to be received).
+        h.reload()
+        if h.status not in ("Closed", "Completed"):
+            h.update_status("Closed")
+    return last, total_owed
+
+
+def _owed_in_books(po, owed_lines, owed, notes):
+    """What the stall owes, in the books. The accountant bills what ARRIVED
+    (souk_money.bill: the invoice comes from the receipts), so a shortage is
+    never invoiced and needs no Debit Note: what we paid for it sits on the
+    stall's account. Only an invoice that billed more than arrived (an old
+    one, made from the PO) gets a Debit Note for the difference."""
+    if not owed_lines:
+        return ""
+    pi = _po_invoice(po)
+    billed, received = frappe.db.get_value("Purchase Order", po, ["per_billed", "per_received"]) or (0, 0)
+    if pi and flt(billed) > flt(received) + 0.01:
+        return _make_debit_note(pi, owed_lines, po)
+    notes.append(f"The stall owes {owed:,.2f} MAD for pieces that will not come — "
+                 "the invoice covers only what arrived.")
+    return ""
+
+
+@frappe.whitelist(methods=["POST"])
+def later_to_debt(po, part=""):
+    """The promised pieces will not come: the stall owes them, the part (and
+    when it was the last, the purchase) is done."""
+    if not (_can_receive() or _is_accountant()):
+        frappe.throw("Not authorized.", frappe.PermissionError)
+    if not frappe.db.sql("SELECT name FROM `tabPurchase Order` WHERE name = %s FOR UPDATE", (po,)):
+        frappe.throw("Purchase not found.")
+    h = frappe.get_doc("Purchase Order", po)
+    if not _is_souk_po(h):
+        frappe.throw("Not a souk purchase.")
+    lines = _po_lines_for(po)
+    parts = _po_parts(po, lines)
+    done = _parts_done(h.get("custom_souk_outcome"))
+    pt = _pick_part(parts, done, part or None)
+    d = done.get(pt["key"]) if pt else None
+    if not d or not _later_open(d):
+        frappe.throw("Nothing is coming later on this purchase.")
+    rate = {l.item_code: flt(l.rate) for l in lines}
+    owed_lines = {k: cint(v) for k, v in d["later"].items() if cint(v) > 0}
+    owed = round(sum(q * rate.get(k, 0) for k, q in owed_lines.items()), 2)
+    notes = [f"Declared not coming by {frappe.session.user}: the stall owes {sum(owed_lines.values())} piece(s)."]
+    debit_note = _owed_in_books(po, owed_lines, owed, notes)
+    owed_qty = dict(d.get("owedQty") or {})
+    for k, q in owed_lines.items():
+        owed_qty[k] = cint(owed_qty.get(k)) + q
+    d.update({"later": {}, "laterSince": "", "owedQty": owed_qty, "owed": round(flt(d.get("owed")) + owed, 2),
+              "debitNote": ", ".join(x for x in (d.get("debitNote"), debit_note) if x),
+              "notes": list(d.get("notes") or []) + notes,
+              "lines": list(d.get("lines") or []) + [
+                  {"itemCode": k, "sku": next((l.sku for l in lines if l.item_code == k), k), "ordered": q,
+                   "good": 0, "studio": 0, "short": q, "later": 0, "brokenSupplier": 0, "brokenTransport": 0,
+                   "brokenWarehouse": 0, "rate": rate.get(k, 0)} for k, q in owed_lines.items()]})
+    done[pt["key"]] = d
+    last, total_owed = _write_parts(h, po, parts, done)
+    summary = f"Souk: {sum(owed_lines.values())} promised piece(s) will not come — the stall owes {owed:,.2f} MAD"
+    product = pt["card"].name if pt.get("card") else (h.get("custom_souk_product") if len(parts) == 1 else "")
+    if product and frappe.db.exists(DT_PRODUCT, product):
+        doc = frappe.get_doc(DT_PRODUCT, product)
+        doc.add_comment("Comment", summary)
+        if doc.stage == "bought" and not d.get("receipts"):
+            _set_stage(doc, "dropped", review_note="nothing arrived: the stall owes the whole purchase")
+    else:
+        h.add_comment("Comment", summary)
+    frappe.db.commit()
+    return {"ok": True, "owed": owed, "last": last, "totalOwed": total_owed}
 
 
 def _station_state():
@@ -3346,6 +3514,18 @@ def allocate_transport(trip):
         (str(t.name),))[0][0]
     if waiting:
         frappe.throw(f"{waiting} purchase(s) of this trip are not received yet.")
+    lcv, use_weight = _spread_lcv(prs, amount, acct, f"Souk taxi — trip {t.name}")
+    t.db_set("transport_lcv", lcv.name)
+    t.add_comment("Comment", f"Transport {amount:,.2f} MAD spread {'by weight' if use_weight else 'by value'} "
+                             f"over {len(prs)} receipt(s): {lcv.name}.")
+    frappe.db.commit()
+    return {"lcv": lcv.name, "byWeight": use_weight}
+
+
+def _spread_lcv(prs, amount, acct, description):
+    """A Landed Cost Voucher spreading `amount` over these receipts by weight
+    (by value when a piece has no weight), credited to `acct` (where the
+    money left from). Returns (lcv, by_weight)."""
     lcv = frappe.new_doc("Landed Cost Voucher")
     lcv.company = COMPANY
     lcv.distribute_charges_based_on = "Distribute Manually"
@@ -3367,15 +3547,11 @@ def allocate_transport(trip):
         part = round(amount * shares[i], 2) if i < len(lcv.items) - 1 else round(amount - run, 2)
         it.applicable_charges = part
         run += part
-    lcv.append("taxes", {"description": f"Souk taxi — trip {t.name}", "expense_account": acct,
+    lcv.append("taxes", {"description": description, "expense_account": acct,
                          "amount": amount})
     lcv.insert(ignore_permissions=True)
     lcv.submit()
-    t.db_set("transport_lcv", lcv.name)
-    t.add_comment("Comment", f"Transport {amount:,.2f} MAD spread {'by weight' if use_weight else 'by value'} "
-                             f"over {len(prs)} receipt(s): {lcv.name}.")
-    frappe.db.commit()
-    return {"lcv": lcv.name, "byWeight": use_weight}
+    return lcv, use_weight
 
 
 # --- photos & studio ------------------------------------------------------------

@@ -60,7 +60,11 @@
               <div class="text-[12px] text-stone-600 truncate">{{ r.stall }} · {{ r.units }} {{ t('souk.pcs') }} · <span class="tabular-nums">{{ r.date }}</span></div>
               <div class="text-[11px] text-stone-500 truncate"><span class="font-mono" dir="ltr">{{ r.po }}</span><template v-if="r.basket > 1"> · {{ t('souk.recv.basketChip').replace('{n}', r.basket) }}</template></div>
             </div>
-            <span v-if="r.draft" class="shrink-0 h-6 px-2 rounded-md bg-amber-50 text-amber-800 text-[12px] font-bold inline-flex items-center">{{ t('souk.recv.draftChip') }}</span>
+            <span v-if="r.later" class="shrink-0 h-6 px-2 rounded-md text-[12px] font-bold inline-flex items-center"
+                  :class="r.laterLate ? 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200' : 'bg-sky-50 text-sky-800'">
+              {{ t(r.laterLate ? 'souk.recv.laterLateChip' : 'souk.recv.laterChip').replace('{n}', r.later).replace('{a}', r.laterAge) }}
+            </span>
+            <span v-else-if="r.draft" class="shrink-0 h-6 px-2 rounded-md bg-amber-50 text-amber-800 text-[12px] font-bold inline-flex items-center">{{ t('souk.recv.draftChip') }}</span>
             <span class="shrink-0 w-8 h-8 rounded-full st-tint st-ink flex items-center justify-center"><Icon :name="isRTL ? 'chevron-left' : 'chevron-right'" :size="16" /></span>
           </router-link>
         </div>
@@ -88,6 +92,10 @@
           <span class="sk-ico sk-ico-sm"><Icon name="alert-triangle" :size="14" /></span>
           {{ t('souk.owedLine').replace('{n}', fmt(result.owed)).replace('{s}', b.stall) }}
         </div>
+        <div v-if="result.later" class="bg-sky-50 ring-1 ring-inset ring-sky-200 rounded-2xl p-4 text-[13px] font-semibold text-sky-900 flex items-start gap-2.5">
+          <Icon name="clock" :size="16" class="shrink-0 mt-0.5" />
+          {{ t('souk.recv.laterFoot').replace('{n}', result.later).replace('{d}', b.laterDays || 3) }}
+        </div>
         <div v-for="(n, i) in result.notes" :key="i" class="bg-white ring-1 ring-inset ring-stone-200 rounded-xl p-3 text-[13px] text-stone-600">{{ n }}</div>
         <router-link v-for="n in (result.nextParts || []).slice(0, 1)" :key="n.key"
                      :to="{ name: 'SoukReceive', params: { po: b.po }, query: { part: n.key } }"
@@ -111,6 +119,21 @@
           <span class="text-[13px] text-amber-800 leading-snug">{{ t('souk.recv.draftRestored').replace('{t}', draftAt) }}</span>
           <button type="button" class="shrink-0 h-11 px-3 rounded-lg bg-white ring-1 ring-inset ring-amber-200 text-[13px] font-bold text-amber-800" @click="resetDraft">{{ t('souk.recv.draftReset') }}</button>
         </div>
+
+        <!-- second delivery: only the promised pieces; or say they will not come -->
+        <section v-if="b.laterRound" class="rounded-2xl bg-sky-50 ring-1 ring-inset ring-sky-200 p-3.5 flex flex-col gap-2.5">
+          <div class="text-[13px] font-semibold text-sky-900 inline-flex items-start gap-2">
+            <Icon name="clock" :size="16" class="shrink-0 mt-0.5" />{{ t('souk.recv.laterRound').replace('{d}', b.laterSince) }}
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <a v-if="waLink" :href="waLink" target="_blank" rel="noopener"
+               class="h-11 rounded-lg bg-white ring-1 ring-inset ring-emerald-200 text-emerald-800 text-[13px] font-bold inline-flex items-center justify-center gap-1.5">
+              <Icon name="message-circle" :size="15" />{{ t('souk.recv.waAsk') }}
+            </a>
+            <button type="button" class="h-11 rounded-lg bg-white ring-1 ring-inset ring-rose-200 text-rose-700 text-[13px] font-bold px-2 leading-tight"
+                    :class="waLink ? '' : 'col-span-2'" :disabled="busy" @click="toDebt">{{ t('souk.recv.laterToDebt') }}</button>
+          </div>
+        </section>
 
         <!-- the buyer's reference photo -->
         <section class="sk-sec st-bought flex gap-3 items-center p-3">
@@ -169,6 +192,19 @@
                       @click="noneCame(l)"><Icon name="ban" :size="14" />{{ t('souk.recv.noneCame') }}</button>
             </div>
 
+            <!-- some are missing: coming later, or not coming (the stall owes them) -->
+            <div v-if="touched[l.itemCode] && shortOf(l) > 0 && !over(l)" class="col-span-3 flex items-center gap-2 flex-wrap">
+              <span class="text-[12px] font-semibold text-amber-800">{{ t('souk.recv.shortWhat').replace('{n}', shortOf(l)) }}</span>
+              <div class="ms-auto inline-flex rounded-lg ring-1 ring-inset ring-stone-300 bg-white overflow-hidden" role="group">
+                <button type="button" class="h-11 px-3 text-[13px] font-bold inline-flex items-center gap-1"
+                        :class="later[l.itemCode] ? 'bg-sky-700 text-white' : 'text-stone-700'" :aria-pressed="!!later[l.itemCode]"
+                        @click="later[l.itemCode] = true"><Icon name="clock" :size="14" />{{ t('souk.recv.shortLater') }}</button>
+                <button type="button" class="h-11 px-3 text-[13px] font-bold border-s border-stone-300"
+                        :class="!later[l.itemCode] ? 'bg-amber-700 text-white' : 'text-stone-700'" :aria-pressed="!later[l.itemCode]"
+                        @click="later[l.itemCode] = false">{{ t('souk.recv.shortOwed') }}</button>
+              </div>
+            </div>
+
             <!-- opened from the broken box: where it broke, and the quick answers -->
             <div v-if="open[l.itemCode]" class="col-span-3 rounded-xl bg-white ring-1 ring-inset ring-rose-100 shadow-[0_4px_14px_-8px_rgba(225,29,72,.35)] p-2.5 flex flex-col gap-2.5 mb-1">
               <div class="grid grid-cols-[1fr_auto] gap-2">
@@ -203,6 +239,10 @@
                   {{ t('souk.recv.owedBy').replace('{sku}', o.sku).replace('{n}', o.qty).replace('{r}', fmt(o.rate)).replace('{m}', fmt(o.qty * o.rate)) }}
                 </span>
               </div>
+            </div>
+            <div v-if="totalLater" class="flex gap-2 items-start text-sky-900">
+              <Icon name="clock" :size="15" :stroke-width="2" class="shrink-0 mt-0.5" />
+              <span class="text-[12px] leading-normal font-semibold">{{ t('souk.recv.laterFoot').replace('{n}', totalLater).replace('{d}', b.laterDays || 3) }}</span>
             </div>
             <div v-if="anyBroken" class="flex gap-2 items-start">
               <Icon name="alert-triangle" :size="15" :stroke-width="2" class="shrink-0 mt-0.5 text-amber-700" />
@@ -322,6 +362,35 @@
           </div>
         </section>
 
+        <!-- transport of this delivery (optional) -->
+        <section class="sk-sec st-bought">
+          <div class="sk-sec-h">
+            <span class="sk-ico"><Icon name="truck" :size="16" /></span>
+            <div class="min-w-0 flex flex-col flex-1">
+              <h2 class="sk-sec-t m-0">{{ t('souk.recv.freightTitle') }}</h2>
+              <span class="sk-sec-s">{{ t('souk.recv.freightSub') }}</span>
+            </div>
+            <span class="shrink-0 text-[11px] font-bold text-stone-600 bg-stone-100 rounded-full px-2 py-0.5">{{ t('souk.recv.optional') }}</span>
+          </div>
+          <div class="sk-sec-b flex flex-col gap-2.5">
+            <label class="flex flex-col gap-[5px]">
+              <span class="text-[13px] font-semibold text-stone-700">{{ t('souk.recv.freightAmount') }}</span>
+              <input v-model="freightAmount" type="number" inputmode="decimal" min="0" max="100000"
+                     class="w-full h-11 rounded-lg border border-stone-300 px-3 text-[16px] tabular-nums bg-white outline-none focus:ring-2 focus:ring-[var(--accent-600)]/30 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" />
+            </label>
+            <div v-if="Number(freightAmount) > 0" class="flex flex-col gap-1.5" role="radiogroup" :aria-label="t('souk.recv.freightBy')">
+              <span class="text-[13px] font-semibold text-stone-700">{{ t('souk.recv.freightBy') }}</span>
+              <button v-for="w in FREIGHT_BY" :key="w" type="button" role="radio" :aria-checked="freightBy === w"
+                      class="min-h-11 px-3 rounded-lg ring-1 ring-inset text-[13px] font-semibold text-start inline-flex items-center gap-2"
+                      :class="freightBy === w ? 'st-tint st-ink ring-[rgb(var(--st)/.4)]' : 'bg-white ring-stone-300 text-stone-700'"
+                      @click="freightBy = w">
+                <span class="w-4 h-4 rounded-full ring-2 ring-inset shrink-0" :class="freightBy === w ? 'ring-[rgb(var(--st))] bg-[rgb(var(--st))]' : 'ring-stone-300'" />
+                {{ t('souk.recv.freight_' + w) }}
+              </button>
+            </div>
+          </div>
+        </section>
+
         <!-- labels -->
         <section class="sk-sec st-bought" :class="labels ? '!shadow-[inset_0_0_0_1.5px_rgb(var(--st)/.45)]' : ''">
           <label class="flex gap-3 items-center px-3.5 py-3 min-h-[44px] cursor-pointer" :class="labels ? 'st-soft' : ''">
@@ -349,7 +418,7 @@
         <button type="button" class="w-full h-[52px] rounded-xl bg-gradient-to-b from-[var(--accent-500)] to-[var(--accent-700)] text-white text-[15px] font-bold inline-flex items-center justify-center gap-2 shadow-[0_6px_16px_-6px_rgba(196,73,42,.7)] disabled:from-stone-200 disabled:to-stone-200 disabled:text-stone-600 disabled:shadow-none"
                 :disabled="busy || !!blocker" @click="post">
           <Icon v-if="!busy && !nothingCame && labels && totalGood" name="printer" :size="18" :stroke-width="2" />
-          {{ busy ? t('souk.sending') : nothingCame ? t('souk.allShort')
+          {{ busy ? t('souk.sending') : nothingCame && !totalLater ? t('souk.allShort')
             : labels && totalGood ? t('souk.recv.confirmPrint').replace('{n}', totalGood) : t('souk.recv.confirm') }}
         </button>
       </div>
@@ -367,7 +436,7 @@
 
 <script setup>
 import { ref, reactive, computed, watch, onMounted, nextTick, defineComponent, h } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import Icon from "@/components/ui/Icon.vue";
 import { api, apiPost } from "@/lib/resource";
 import { uploadPhoto } from "@/lib/soukPhoto";
@@ -412,8 +481,9 @@ const Stepper = defineComponent({
 const WHERE = ["supplier", "transport", "warehouse"];
 const DRAFT_PREFIX = "lp.souk.recv.";
 const { t, isRTL, locale } = useI18n();
-const { warn } = useToast();
+const { warn, success } = useToast();
 const route = useRoute();
+const router = useRouter();
 const po = computed(() => route.params.po || "");
 const part = computed(() => String(route.query.part || ""));
 // The phone's draft of a count: per PO, and per product of a basket PO.
@@ -463,6 +533,11 @@ const brokenState = ref(""); // "" | up | ok | err
 const brokenErr = ref("");
 const draftAt = ref("");
 const refBig = ref(false);
+// Per variant: are the missing pieces coming later (true) or not (owed)?
+const later = reactive({});
+const FREIGHT_BY = ["custody", "us", "stall"];
+const freightAmount = ref("");
+const freightBy = ref("");
 let ready = false;
 let lastSaved = "";
 
@@ -505,8 +580,10 @@ const ourBroken = computed(() => ({
   warehouse: lines.value.some((l) => Number(c[l.itemCode]?.warehouse) > 0),
 }));
 // The stall owes what never came and what was broken at its stall.
+const laterOf = (l) => (later[l.itemCode] && touched[l.itemCode] && !over(l) ? shortOf(l) : 0);
+const totalLater = computed(() => lines.value.reduce((s, l) => s + laterOf(l), 0));
 const owedLines = computed(() => lines.value
-  .map((l) => ({ itemCode: l.itemCode, sku: l.sku, rate: l.rate, qty: shortOf(l) + (Number(c[l.itemCode]?.supplier) || 0) }))
+  .map((l) => ({ itemCode: l.itemCode, sku: l.sku, rate: l.rate, qty: shortOf(l) - laterOf(l) + (Number(c[l.itemCode]?.supplier) || 0) }))
   .filter((o) => o.qty > 0 && touched[o.itemCode] && !over(lineBy.value[o.itemCode])));
 const owed = computed(() => owedLines.value.reduce((s, o) => s + o.qty * o.rate, 0));
 const allCounted = computed(() => lines.value.every((l) => touched[l.itemCode]));
@@ -534,7 +611,13 @@ function noteOf(l) {
 const lossWaitsOn = computed(() => !!b.value && ((ourBroken.value.transport && !b.value.lossAccounts?.transport)
   || (ourBroken.value.warehouse && !b.value.lossAccounts?.warehouse)));
 // The table's amber footer: what the stall owes, the broken and their photo.
-const footerOn = computed(() => owed.value > 0 || anyBroken.value || !!brokenState.value || lossWaitsOn.value);
+const footerOn = computed(() => owed.value > 0 || totalLater.value > 0 || anyBroken.value || !!brokenState.value || lossWaitsOn.value);
+const waLink = computed(() => {
+  if (!b.value?.wa) return "";
+  const what = lines.value.map((l) => `${pending(l)} × ${l.sku}`).join(", ");
+  const msg = t("souk.recv.waMsg").replace("{po}", b.value.po).replace("{lines}", what);
+  return `https://wa.me/${b.value.wa}?text=${encodeURIComponent(msg)}`;
+});
 // "Studio - JM" in bold inside the sentence, as on the artboard.
 const studioText = computed(() => {
   const n = studioOn.value ? (totalStudio.value || plannedStudio.value) : 0;
@@ -658,6 +741,7 @@ const blocker = computed(() => {
   if (groups.value.some(weightBadOf)) return t("souk.recv.whyWeightBad");
   if (studioBad.value) return t("souk.recv.whyStudio");
   if (needsShelf.value && !target.value) return t("souk.recv.whyShelf");
+  if (Number(freightAmount.value) > 0 && !freightBy.value) return t("souk.recv.whyFreight");
   if (brokenState.value === "up") return t("souk.recv.whyPhoto");
   return "";
 });
@@ -692,6 +776,9 @@ function resetForm() {
   for (const k of Object.keys(touched)) delete touched[k];
   for (const k of Object.keys(open)) delete open[k];
   for (const k of Object.keys(weights)) delete weights[k];
+  for (const k of Object.keys(later)) delete later[k];
+  freightAmount.value = "";
+  freightBy.value = "";
   studioOn.value = true;
   studioManual.value = null;
   studioEdit.value = false;
@@ -726,7 +813,10 @@ function initForm() {
       if (x) for (const k of ["good", ...WHERE]) c[l.itemCode][k] = Math.max(0, Math.min(pending(l), Number(x[k]) || 0));
       if (d.touched?.[l.itemCode]) touched[l.itemCode] = true;
       if (d.open?.[l.itemCode]) open[l.itemCode] = true;
+      if (d.later?.[l.itemCode]) later[l.itemCode] = true;
     }
+    freightAmount.value = d.freightAmount || "";
+    freightBy.value = d.freightBy || "";
     for (const [k, v] of Object.entries(d.weights || {})) if (k in weights && v !== "" && v != null) weights[k] = v;
     studioOn.value = d.studioOn !== false;
     studioManual.value = d.studioManual || null;
@@ -758,12 +848,14 @@ const draftState = computed(() => {
   if (!b.value || b.value.done || result.value) return null;
   const dirty = lines.value.some((l) => touched[l.itemCode] && pending(l) > 0)
     || groups.value.some((g) => entered(g) && weights[g.key] !== (g.initial || ""))
-    || !!target.value || !!note.value.trim() || !!brokenUrl.value || !!studioManual.value || !studioOn.value;
+    || !!target.value || !!note.value.trim() || !!brokenUrl.value || !!studioManual.value || !studioOn.value
+    || !!freightAmount.value;
   if (!dirty) return "";
   return JSON.stringify({
     codes: lines.value.map((l) => l.itemCode).sort().join("|"),
     c, touched, open, weights, studioOn: studioOn.value, studioManual: studioManual.value,
     target: target.value, labels: labels.value, note: note.value, brokenUrl: brokenUrl.value,
+    later, freightAmount: freightAmount.value, freightBy: freightBy.value,
   });
 });
 watch(draftState, (s) => {
@@ -809,7 +901,9 @@ async function load() {
 async function post() {
   if (blocker.value) return;
   if (brokenState.value === "err" && !window.confirm(t("souk.recv.photoMissingConfirm"))) return;
-  const msg = nothingCame.value
+  const msg = nothingCame.value && totalLater.value
+    ? t("souk.recv.laterOnlyConfirm").replace("{n}", totalLater.value)
+    : nothingCame.value
     ? t("souk.allShortConfirm").replace("{n}", fmt(owed.value))
     : t(totalStudio.value ? "souk.recvConfirmStudio" : "souk.recvConfirm").replace("{g}", totalGood.value)
       .replace("{st}", totalStudio.value).replace("{b}", totalBroken.value)
@@ -819,16 +913,34 @@ async function post() {
   try {
     const res = await apiPost("souk.receive", { po: b.value.po, payload: JSON.stringify({
       part: b.value.part || "",
-      target: target.value, labels: labels.value ? 1 : 0, labelsMode: labelsMode.value, note: note.value, nothingCame: nothingCame.value ? 1 : 0,
+      target: target.value, labels: labels.value ? 1 : 0, labelsMode: labelsMode.value, note: note.value, nothingCame: nothingCame.value && !totalLater.value ? 1 : 0,
+      freight: Number(freightAmount.value) > 0 ? { amount: Number(freightAmount.value), by: freightBy.value } : null,
       studio: { ...effStudio.value },
       lines: b.value.lines.map((l) => ({
-        itemCode: l.itemCode, good: good(l), grams: gramsFor(l),
+        itemCode: l.itemCode, good: good(l), grams: gramsFor(l), later: laterOf(l),
         broken: { supplier: c[l.itemCode].supplier, transport: c[l.itemCode].transport, warehouse: c[l.itemCode].warehouse },
       })),
     }) });
     clearDraft(dkey.value);
     result.value = res;
     if ((res?.printItems || []).length) nextTick(printHere);
+  } catch (e) {
+    warn(t("souk.failed"), String(e.message || e));
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function toDebt() {
+  const n = lines.value.reduce((s, l) => s + pending(l), 0);
+  const m = lines.value.reduce((s, l) => s + pending(l) * l.rate, 0);
+  if (!window.confirm(t("souk.recv.laterToDebtConfirm").replace("{n}", n).replace("{m}", fmt(m)))) return;
+  busy.value = true;
+  try {
+    const r = await apiPost("souk.later_to_debt", { po: b.value.po, part: b.value.part || "" });
+    clearDraft(dkey.value);
+    success(t("souk.recv.laterDone").replace("{m}", fmt(r.owed)));
+    router.push({ name: "SoukReceive" });
   } catch (e) {
     warn(t("souk.failed"), String(e.message || e));
   } finally {

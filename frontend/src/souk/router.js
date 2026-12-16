@@ -34,6 +34,10 @@ const routes = [
       { path: "scout/:visit?", name: "SoukScout", component: () => import("@/pages/SoukScout.vue"),
         meta: { roles: ["manager", "sourcing", "scout"] } },
       // What the souk bought, how it sells, what to buy again (souk_perf.py).
+      // The accountant's desk: invoice what arrived, pay and link, transport
+      // into the cost, what is still coming (souk_money.py).
+      { path: "money", name: "SoukMoney", component: () => import("@/pages/SoukMoney.vue"),
+        meta: { roles: ["manager", "accountant"] } },
       { path: "performance", name: "SoukPerformance", component: () => import("@/pages/SoukPerformance.vue"),
         meta: { roles: ["manager", "sourcing", "accountant"] } },
       { path: "selection/:name?", name: "SoukPicks", component: () => import("@/pages/SoukPicks.vue") },

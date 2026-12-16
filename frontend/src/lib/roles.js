@@ -416,12 +416,14 @@ export const ROLE_CONFIG = {
     ],
   },
   accountant: {
-    // Hands out the custody and counts it back; approves substitute receipts.
-    home: "SoukTrip",
+    // The money desk first (2026-12-16): what arrived waits to be invoiced,
+    // the stalls wait to be paid. Also hands out and counts the custody.
+    home: "SoukMoney",
     nav: [
       {
         section: "nav.souk",
         items: [
+          { to: "SoukMoney", label: "nav.soukMoney", icon: "receipt" },
           { to: "SoukTrip", label: "nav.soukCustody", icon: "wallet" },
           { to: "SoukStalls", label: "nav.soukStalls", icon: "store" },
           { to: "SoukBoard", label: "nav.soukBoard", icon: "kanban" },
@@ -604,6 +606,7 @@ const SOUK_MANAGER = {
         { to: "SoukTrip", label: "nav.soukCustody", icon: "wallet" },
         { to: "SoukBuy", label: "nav.soukBuy", icon: "shopping-bag" },
         { to: "SoukStalls", label: "nav.soukStalls", icon: "store" },
+        { to: "SoukMoney", label: "nav.soukMoney", icon: "receipt" },
         { to: "SoukScout", label: "nav.soukScout", icon: "map-pin" },
       ],
     },
