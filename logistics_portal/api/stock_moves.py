@@ -161,9 +161,10 @@ def _can_land():
 
 def _containers_at_sea():
     """Containers still filed under In Transit that hold stock."""
-    return [{"warehouse": r.name, "label": r.name.replace(" - JM", ""), "items": int(r.items),
-             "units": int(r.units)} for r in frappe.db.sql(
-        """SELECT w.name, COUNT(b.name) items, SUM(b.actual_qty) units
+    # Aliases must not be "items": on a frappe._dict, r.items is dict.items().
+    return [{"warehouse": r.name, "label": r.name.replace(" - JM", ""), "items": int(r.n_items or 0),
+             "units": int(r.n_units or 0)} for r in frappe.db.sql(
+        """SELECT w.name, COUNT(b.name) n_items, SUM(b.actual_qty) n_units
            FROM `tabWarehouse` w JOIN `tabBin` b ON b.warehouse = w.name AND b.actual_qty > 0
            WHERE w.name LIKE %s AND w.parent_warehouse = %s AND w.is_group = 0 AND w.disabled = 0
            GROUP BY w.name ORDER BY w.name""", (_CONTAINER_LIKE, _IN_TRANSIT_WH), as_dict=True)]
