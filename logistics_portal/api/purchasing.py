@@ -339,7 +339,12 @@ def receive_boot():
 
 @frappe.whitelist()
 def find_po(q=""):
-    """Search open POs by number or supplier."""
+    """Search open POs by number, supplier, or the order they were bought for.
+
+    A per-order PO made by purchasing from the Desk is named PUR-ORD-…, not
+    after its order: SAL-ORD-2026-07613's pieces sit on PUR-ORD-2026-00435
+    (2026-12-17), and the floor, typing the order number they were given,
+    found nothing to receive against."""
     _gate()
     q = (q or "").strip()
     if len(q) < 2:
@@ -351,7 +356,8 @@ def find_po(q=""):
             FROM `tabPurchase Order` po
             JOIN `tabPurchase Order Item` poi ON poi.parent = po.name
             WHERE {_OPEN_PO} AND poi.qty > poi.received_qty
-              AND (po.name LIKE %(q)s OR po.supplier LIKE %(q)s){_not_lane_owned()}{_not_souk()}
+              AND (po.name LIKE %(q)s OR po.supplier LIKE %(q)s
+                   OR IFNULL(po.custom_sales_order, '') LIKE %(q)s){_not_lane_owned()}{_not_souk()}
             GROUP BY po.name ORDER BY pending DESC LIMIT 20""",
         {"company": COMPANY, "q": like}, as_dict=True)
     return {"rows": [_po_card(r) for r in rows]}
