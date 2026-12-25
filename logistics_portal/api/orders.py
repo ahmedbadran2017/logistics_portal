@@ -907,7 +907,7 @@ def _reserve_stock(codes):
                 FROM `tabBin` b
                 WHERE b.item_code IN %s AND b.actual_qty > 0 AND {mcond} {far}
                 ORDER BY b.actual_qty DESC""",
-            tuple(pargs + [tuple(codes)] + margs + list(_SUPPLY_ONLY_LIKE)), as_dict=True):
+            tuple(pargs + [tuple(codes)] + margs + [*_SUPPLY_ONLY_LIKE]), as_dict=True):
         if float(r.q or 0) <= 0:
             continue
         if int(r.pick or 0) and r.wh not in rej:

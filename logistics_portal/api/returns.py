@@ -1085,7 +1085,7 @@ def ghost_apply():
         doc = frappe.get_doc({
             "doctype": "Stock Reconciliation",
             "purpose": "Stock Reconciliation",
-            "posting_date": nowdate(), "posting_time": nowtime(),
+            "posting_date": frappe.utils.nowdate(), "posting_time": frappe.utils.nowtime(),
             "company": company,
             "expense_account": frappe.db.get_value("Company", company, "stock_adjustment_account"),
             "cost_center": frappe.db.get_value("Company", company, "cost_center"),
