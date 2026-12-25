@@ -37,6 +37,10 @@ _CO = "Justyol Morocco"
 
 SEEN, MISSING, NEW = "seen", "missing", "new"
 
+# Groups that are places on paper, not racks somebody can walk past. Marking a
+# container "not here" would close the warehouse it is travelling in.
+_NOT_WALKED = ("In Transit - JM", "Istanbul Warehouse - JM", "All Warehouses - JM")
+
 
 def _gate():
     from logistics_portal.api.auth import resolve_role
@@ -89,6 +93,32 @@ def _verdicts(doc):
         return {}
 
 
+def _locked(name):
+    """The verdicts as they are NOW, held until this request commits. Two quick
+    taps are two requests over one JSON field: without the lock both read the
+    same copy and the second write erases the first tap."""
+    raw = frappe.db.get_value(SURVEY_DT, name, "verdicts", for_update=True)
+    return _verdicts({"verdicts": raw})
+
+
+def _next_pos(v):
+    return 1 + max([int(x.get("pos") or 0) for x in v.values()] or [0])
+
+
+def _twin(name):
+    """B1C and B1C. are one shelf written twice."""
+    base = name.replace(" - JM", "").strip()
+    return (base[:-1] if base.endswith(".") else base + ".") + " - JM"
+
+
+def _held(warehouse):
+    """Pieces on the shelf's books, minus counted as well as plus: a shelf at
+    +5 and -5 nets to nothing and is still not empty."""
+    return float(frappe.db.sql(
+        "SELECT COALESCE(SUM(ABS(actual_qty)), 0) FROM `tabBin` WHERE warehouse = %s",
+        (warehouse,))[0][0] or 0)
+
+
 def _passes(zone):
     return frappe.get_all(
         SURVEY_DT, filters={"zone": zone}, order_by="pass_no, creation",
@@ -135,6 +165,8 @@ def zones():
            GROUP BY w.parent_warehouse ORDER BY COUNT(*) DESC""", (_CO,), as_dict=True)
     out = []
     for r in rows:
+        if r.zone in _NOT_WALKED:
+            continue
         ps = _passes(r.zone)
         done = [p for p in ps if p.state == "done"]
         mine_open = _my_open(r.zone)
@@ -190,11 +222,18 @@ def open_zone(zone):
         # The first walker's order, carried over as the path to walk.
         first = _verdicts(frappe.get_doc(SURVEY_DT, done[0].name))
         route = {k: int(v.get("pos") or 0) for k, v in first.items()}
-    bins.sort(key=lambda b: (route.get(b["name"], 9999), b["name"]))
+    bins.sort(key=lambda b: (route.get(b["name"]) or 9999, b["name"]))
+    twins = {r[0]: (r[1] or "") for r in frappe.db.sql(
+        """SELECT name, parent_warehouse FROM `tabWarehouse`
+           WHERE company = %s AND is_group = 0 AND COALESCE(disabled, 0) = 0
+             AND name IN %s""",
+        (_CO, tuple(_twin(b["name"]) for b in bins) or ("",)))}
     return {
         "ok": True, "survey": name, "zone": zone, "pass": len(done) + 1,
         "bins": [{"warehouse": b["name"], "short": b["name"].replace(" - JM", ""),
                   "book": int(float(b["qty"] or 0)), "disabled": int(b["disabled"] or 0),
+                  "twin": _twin(b["name"]).replace(" - JM", "") if _twin(b["name"]) in twins else "",
+                  "twinZone": twins.get(_twin(b["name"]), "").replace(" - JM", ""),
                   "mine": mine.get(b["name"], {}).get("v", ""),
                   "pos": mine.get(b["name"], {}).get("pos")} for b in bins],
         "found": [{"warehouse": k, "short": k} for k, v in mine.items()
@@ -212,15 +251,14 @@ def mark(zone, warehouse, verdict):
     name = _my_open((zone or "").strip())
     if not name:
         frappe.throw("lp:noOpenSurvey")
-    doc = frappe.get_doc(SURVEY_DT, name)
-    v = _verdicts(doc)
+    v = _locked(name)
     warehouse = (warehouse or "").strip()
-    if verdict == SEEN and warehouse not in v:
-        pos = 1 + len([x for x in v.values() if x.get("v") == SEEN])
-    else:
-        pos = v.get(warehouse, {}).get("pos")
+    pos = v.get(warehouse, {}).get("pos")
+    if verdict == SEEN and not pos:
+        pos = _next_pos(v)
     v[warehouse] = {"v": verdict, "pos": pos}
-    doc.db_set("verdicts", json.dumps(v, ensure_ascii=False), update_modified=False)
+    frappe.db.set_value(SURVEY_DT, name, "verdicts", json.dumps(v, ensure_ascii=False),
+                        update_modified=False)
     frappe.db.commit()
     return {"ok": True, "warehouse": warehouse, "verdict": verdict, "pos": pos,
             "seen": len([x for x in v.values() if x.get("v") == SEEN]),
@@ -239,26 +277,37 @@ def add_found(zone, label):
     label = (label or "").strip().upper()
     if not label or len(label) > 60:
         frappe.throw("Give the shelf a short label.")
-    doc = frappe.get_doc(SURVEY_DT, name)
-    v = _verdicts(doc)
-    v[label] = {"v": NEW, "pos": 1 + len([x for x in v.values() if x.get("v") == SEEN])}
-    doc.db_set("verdicts", json.dumps(v, ensure_ascii=False), update_modified=False)
+    v = _locked(name)
+    v[label] = {"v": NEW, "pos": _next_pos(v)}
+    frappe.db.set_value(SURVEY_DT, name, "verdicts", json.dumps(v, ensure_ascii=False),
+                        update_modified=False)
     frappe.db.commit()
     return {"ok": True, "label": label}
 
 
 @frappe.whitelist(methods=["POST"])
-def finish(zone):
-    """Close my pass. When it is the second, the comparison runs at once."""
+def finish(zone, rest_missing=0):
+    """Close my pass. When it is the second, the comparison runs at once.
+
+    A pass is a verdict on EVERY shelf. Shelves nobody marked used to slip
+    through as if both walks had agreed about them, so a zone of 113 could be
+    "confirmed" on three taps. The walker now either marks them or says, once
+    and out loud, that the rest are not there."""
     _gate()
     zone = (zone or "").strip()
     name = _my_open(zone)
     if not name:
         frappe.throw("lp:noOpenSurvey")
     doc = frappe.get_doc(SURVEY_DT, name)
-    v = _verdicts(doc)
+    v = _locked(name)
+    left = [b["name"] for b in _zone_bins(zone) if not b["disabled"] and b["name"] not in v]
+    if left and not frappe.utils.cint(rest_missing):
+        frappe.throw("lp:surveyUnfinished")
+    for w in left:
+        v[w] = {"v": MISSING, "pos": None, "rest": 1}
     doc.db_set({
         "state": "done", "finished_at": now_datetime(),
+        "verdicts": json.dumps(v, ensure_ascii=False),
         "seen_n": len([x for x in v.values() if x.get("v") == SEEN]),
         "missing_n": len([x for x in v.values() if x.get("v") == MISSING]),
         "new_n": len([x for x in v.values() if x.get("v") == NEW]),
@@ -310,15 +359,17 @@ def _compare(zone):
     a = _verdicts(frappe.get_doc(SURVEY_DT, done[0].name))
     b = _verdicts(frappe.get_doc(SURVEY_DT, done[1].name))
     agree, differ = [], []
+    held = {r[0]: float(r[1] or 0) for r in frappe.db.sql(
+        """SELECT warehouse, SUM(ABS(actual_qty)) FROM `tabBin`
+           WHERE warehouse IN %s GROUP BY warehouse""", (tuple(set(a) | set(b)) or ("",),))}
     for key in sorted(set(a) | set(b)):
         va, vb = (a.get(key) or {}).get("v", ""), (b.get(key) or {}).get("v", "")
+        final = (a.get(key) or {}).get("final", "")
         row = {"warehouse": key, "short": key.replace(" - JM", ""),
-               "a": va, "b": vb,
+               "a": va, "b": vb, "verdict": final or va,
                "posA": (a.get(key) or {}).get("pos"), "posB": (b.get(key) or {}).get("pos"),
-               "book": int(float(frappe.db.get_value(
-                   "Bin", {"warehouse": key}, "SUM(actual_qty)") or 0))
-               if frappe.db.exists("Warehouse", key) else 0}
-        if va and va == vb:
+               "book": int(held.get(key, 0))}
+        if final or (va and va == vb):
             agree.append(row)
         else:
             # A shelf only one person saw is not an argument to settle by vote:
@@ -341,8 +392,9 @@ def review(zone):
     c = _compare(zone)
     if not c:
         return {"ready": False, "zone": zone}
-    seen = [r for r in c["agree"] if r["a"] == SEEN]
-    missing = [r for r in c["agree"] if r["a"] == MISSING]
+    seen = [r for r in c["agree"] if r["verdict"] == SEEN]
+    missing = [r for r in c["agree"] if r["verdict"] == MISSING
+               and frappe.db.exists("Warehouse", r["warehouse"])]
     return {
         "ready": True, "zone": zone,
         "by": [(c["first"].surveyor or "").split("@")[0], (c["second"].surveyor or "").split("@")[0]],
@@ -352,8 +404,35 @@ def review(zone):
         # stock is lost). Either way it is a question, not a cleanup.
         "closable": [r for r in missing if not r["book"]],
         "emptyFirst": [r for r in missing if r["book"]],
+        # Real shelves with no record: a person creates them, never a typed label.
+        "found": [r["short"] for r in c["agree"] if r["verdict"] == NEW],
         "canApply": _is_manager(),
     }
+
+
+@frappe.whitelist(methods=["POST"])
+def settle(zone, warehouse, verdict):
+    """The third look. The two walkers' answers stay as they gave them; the
+    manager's ruling sits beside them with a name on it."""
+    if not _is_manager():
+        frappe.throw("Only a manager can settle a survey.", frappe.PermissionError)
+    if verdict not in (SEEN, MISSING):
+        frappe.throw("Unknown verdict.")
+    zone, warehouse = (zone or "").strip(), (warehouse or "").strip()
+    c = _compare(zone)
+    if not c:
+        frappe.throw("lp:needTwoPasses")
+    if warehouse not in [r["warehouse"] for r in c["differ"]]:
+        return review(zone)              # settled already, by a double tap or a colleague
+    if verdict == SEEN and not frappe.db.exists("Warehouse", warehouse):
+        verdict = NEW
+    v = _locked(c["first"].name)
+    v[warehouse] = {**(v.get(warehouse) or {"v": "", "pos": None}),
+                    "final": verdict, "finalBy": frappe.session.user}
+    frappe.db.set_value(SURVEY_DT, c["first"].name, "verdicts",
+                        json.dumps(v, ensure_ascii=False), update_modified=False)
+    frappe.db.commit()
+    return review(zone)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -374,17 +453,16 @@ def apply_zone(zone):
     c = _compare(zone)
     stamped = closed = 0
     for r in c["agree"]:
-        if r["a"] != SEEN or not frappe.db.exists("Warehouse", r["warehouse"]):
+        if r["verdict"] != SEEN or not frappe.db.exists("Warehouse", r["warehouse"]):
             continue
         frappe.db.set_value("Warehouse", r["warehouse"], {
             "custom_seen_at": now_datetime(),
-            "custom_walk_order": int(r["posA"] or 0)}, update_modified=False)
+            "custom_walk_order": int(r["posA"] or r["posB"] or 0)}, update_modified=False)
         stamped += 1
     for r in rep["closable"]:
         if not frappe.db.exists("Warehouse", r["warehouse"]):
             continue
-        if float(frappe.db.get_value("Bin", {"warehouse": r["warehouse"]},
-                                     "SUM(actual_qty)") or 0) > 0:
+        if _held(r["warehouse"]):
             continue                      # it filled up while we were reviewing
         frappe.db.set_value("Warehouse", r["warehouse"], "disabled", 1,
                             update_modified=False)
