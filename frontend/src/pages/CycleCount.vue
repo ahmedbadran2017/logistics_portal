@@ -2,8 +2,21 @@
   <div class="max-w-[980px] mx-auto px-4 py-6 space-y-4">
     <header>
       <h1 class="text-[20px] font-bold text-stone-900 tracking-tight">{{ t('cc.title') }}</h1>
-      <p class="text-[12.5px] text-stone-500 mt-0.5">{{ t('cc.intro') }}</p>
+      <p v-if="blind !== null && !(blind && !oldView)" class="text-[12.5px] text-stone-500 mt-0.5">{{ t('cc.intro') }}</p>
     </header>
+
+    <!-- During a blind campaign the floor gets the blind screen and nothing
+         else. A manager may step over to the ordinary one, which shows the
+         book, for a spot fix or the approval queue. -->
+    <div v-if="blind && blind.canSeeBook" class="flex items-center gap-1.5">
+      <button v-for="v in [false, true]" :key="String(v)"
+              class="h-9 px-3 rounded-lg text-[12.5px] font-semibold transition-colors"
+              :class="oldView === v ? 'bg-stone-900 text-white' : 'bg-white text-stone-600 ring-1 ring-stone-200'"
+              @click="setView(v)">{{ v ? t('bc.viewOld') : t('bc.viewBlind') }}</button>
+    </div>
+    <div v-if="blind === null" class="h-[180px] rounded-2xl bg-stone-50 ring-1 ring-stone-200/60 animate-pulse" />
+    <BlindCount v-else-if="blind && !oldView" :initial="blind" :bin="binInput" />
+    <template v-else>
 
     <!-- Shelves a picker found empty that the ledger still calls stocked. This
          is the backlog the old order-level cool-down was hiding: the order was
@@ -364,6 +377,7 @@
         </div>
       </div>
     </div>
+    </template>
   </div>
 </template>
 
@@ -372,6 +386,7 @@ import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import Icon from "@/components/ui/Icon.vue";
 import { RouterLink } from "vue-router";
+import BlindCount from "@/components/BlindCount.vue";
 import ScanInput from "@/components/ui/ScanInput.vue";
 import { api, apiPost } from "@/lib/resource";
 import { useI18n } from "@/composables/useI18n";
@@ -478,12 +493,26 @@ async function loadEmpties() {
 // someone retype it.
 const route = useRoute();
 
+// null while asking · false when no blind campaign runs · else its boot.
+const blind = ref(null);
+const oldView = ref(false);
+function setView(v) { oldView.value = v; if (v && !boot.value) startOrdinary(); }
+
 onMounted(async () => {
-  loadEmpties();
   const q = (route.query.bin || "").toString().trim();
   if (q) {
     binInput.value = q.endsWith(" - JM") ? q : `${q} - JM`;
   }
+  try {
+    const b = await api("blind_count.boot");
+    blind.value = b.active ? b : false;
+  } catch (e) { blind.value = false; }
+  oldView.value = !!(blind.value && blind.value.canSeeBook && route.query.old);
+  if (!blind.value || oldView.value) await startOrdinary();
+});
+
+async function startOrdinary() {
+  loadEmpties();
   try {
     boot.value = await api("cycle_count.count_boot");
     pending.value = boot.value.pending || [];
@@ -493,7 +522,7 @@ onMounted(async () => {
   } finally {
     loadingBoot.value = false;
   }
-});
+}
 
 async function loadSheet() {
   if (!binValid.value || loadingSheet.value) return;

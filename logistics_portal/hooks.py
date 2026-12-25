@@ -197,6 +197,7 @@ after_migrate = [
     # them onto the outcome prices, leaving any deliberate value untouched.
     "logistics_portal.api.contact_center.reprice_stale_rescue_weights",
     "logistics_portal.api.campaign.ensure_doctype",
+    "logistics_portal.api.blind_count.ensure_doctype",
     "logistics_portal.api.feedback.ensure_doctype",
     "logistics_portal.api.feedback.backfill_phone_keys",
     "logistics_portal.install.ensure_indexes",

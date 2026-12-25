@@ -6,6 +6,7 @@
       <p class="text-[12.5px] text-stone-500 mt-1 max-w-[460px] mx-auto">
         {{ t('camp.noneBody').replace('{n}', String(d.candidateBins || 0)) }}
       </p>
+      <p class="text-[12.5px] text-stone-700 mt-2 max-w-[460px] mx-auto">{{ t('camp.blindNote') }}</p>
       <button class="mt-3 h-10 px-5 rounded-xl text-[13px] font-bold text-white bg-[var(--accent-600)] hover:bg-[var(--accent-700)] disabled:opacity-50"
               :disabled="busy" @click="start">{{ busy ? t('camp.starting') : t('camp.start') }}</button>
     </div>
@@ -20,6 +21,7 @@
                 :class="c.status === 'Closed' ? 'bg-emerald-400 text-emerald-950' : 'bg-white/15'">
             {{ c.status === 'Closed' ? t('camp.closed') : t('camp.open') }}
           </span>
+          <span v-if="c.blind" class="text-[11px] px-2 py-0.5 rounded-full font-semibold bg-white/15">{{ t('camp.blind') }}</span>
           <span class="text-[11px] opacity-70 tabular-nums">
             {{ c.startedOn }}<template v-if="c.closedOn"> → {{ c.closedOn }}</template>
           </span>
@@ -170,6 +172,7 @@
       </div>
 
       <div v-if="c.status === 'Closed'" class="text-center">
+        <p class="text-[12.5px] text-stone-600 mb-2">{{ t('camp.blindNote') }}</p>
         <button class="h-10 px-5 rounded-xl text-[13px] font-bold text-white bg-[var(--accent-600)] hover:bg-[var(--accent-700)] disabled:opacity-50"
                 :disabled="busy" @click="start">
           {{ busy ? t('camp.starting') : t('camp.startNext').replace('{n}', String(c.no + 1)) }}

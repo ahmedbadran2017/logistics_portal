@@ -5,7 +5,7 @@
         <h1 class="text-[20px] font-bold text-stone-900 tracking-tight">{{ t('cc.ctlTitle') }}</h1>
         <p class="text-[12.5px] text-stone-500 mt-0.5">{{ t('cc.ctlIntro') }}</p>
       </div>
-      <div class="flex items-center gap-3 flex-wrap">
+      <div v-if="tab === 'run'" class="flex items-center gap-3 flex-wrap">
         <!-- Where the count came from. "Portal" answers how far the team has
              got with the tool, which is a different question from how much of
              the warehouse is trustworthy. -->
@@ -24,6 +24,14 @@
       </div>
     </header>
 
+    <div class="flex items-center gap-1.5">
+      <button v-for="v in ['run', 'diff']" :key="v"
+              class="h-10 px-4 rounded-lg text-[13px] font-semibold transition-colors"
+              :class="tab === v ? 'bg-stone-900 text-white' : 'bg-white text-stone-600 ring-1 ring-stone-200'"
+              @click="tab = v">{{ t('df.tab_' + v) }}</button>
+    </div>
+    <CountDifferences v-if="tab === 'diff'" />
+    <template v-else>
     <!-- The campaign comes first: it is the question being asked now. The
          coverage board underneath still answers the wider one — how much of
          the warehouse is trustworthy, whoever counted it. -->
@@ -256,6 +264,7 @@
         </div>
       </section>
     </template>
+    </template>
   </div>
 </template>
 
@@ -264,12 +273,14 @@ import { computed, onMounted, ref } from "vue";
 import Icon from "@/components/ui/Icon.vue";
 import { local } from "@/lib/clock";
 import CountCampaign from "@/components/CountCampaign.vue";
+import CountDifferences from "@/components/CountDifferences.vue";
 import { api, apiPost } from "@/lib/resource";
 import { useI18n } from "@/composables/useI18n";
 import { useToast } from "@/composables/useToast";
 
 const { t } = useI18n();
 const { warn, success } = useToast();
+const tab = ref(new URLSearchParams(window.location.search).get("tab") === "diff" ? "diff" : "run");
 
 // ── Ghost twins (retroactive pull) ───────────────────────────────────────
 const ghost = ref(null);

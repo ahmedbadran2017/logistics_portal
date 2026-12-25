@@ -137,6 +137,14 @@ def _counts_in(scope, since):
     return out
 
 
+def _counts(doc, scope):
+    """A blind campaign has its own evidence: two people's agreed number."""
+    if frappe.utils.cint(doc.get("blind")):
+        from logistics_portal.api import blind_count
+        return blind_count.campaign_counts(doc.campaign_no, scope)
+    return _counts_in(scope, str(doc.started_on))
+
+
 def _bins_with_stock():
     from logistics_portal.api.cycle_count import _countable_bins
     return [w for w, lines, units in _countable_bins() if lines > 0]
@@ -147,9 +155,16 @@ def _bins_with_stock():
 # ---------------------------------------------------------------------------
 
 @frappe.whitelist()
-def open_campaign(started_on=None):
-    """Start the next campaign over the bins that hold stock right now."""
+def open_campaign(started_on=None, blind=1):
+    """Start the next campaign over the bins that hold stock right now. Blind
+    by default: two people per shelf, neither shown the book (blind_count)."""
     _gate()
+    blind = frappe.utils.cint(blind)
+    if blind:
+        from logistics_portal.api import blind_count
+        if not blind_count.ready():
+            # Never open an ordinary campaign in its place without saying so.
+            frappe.throw("lp:blindNotReady")
     if active():
         frappe.throw("A campaign is already open. Close it first.")
     scope = _bins_with_stock()
@@ -173,6 +188,7 @@ def open_campaign(started_on=None):
         "started_on": started_on or now_datetime(),
         "opened_by": frappe.session.user,
         "scope_json": json.dumps(sorted(scope)),
+        **({"blind": 1} if blind else {}),
     })
     doc.flags.ignore_permissions = True
     doc.insert(ignore_permissions=True)
@@ -184,8 +200,7 @@ def _build_state(doc):
     """The live picture of one campaign."""
     from logistics_portal.api.cycle_count import _zone_of
     scope = _scope_of(doc)
-    since = str(doc.started_on)
-    counts = _counts_in(scope, since)
+    counts = _counts(doc, scope)
 
     # A bin switched off after the scope froze can never be counted: ERPNext
     # refuses every transaction on a disabled warehouse. Campaign #1 sat at
@@ -216,17 +231,18 @@ def _build_state(doc):
         elif c:
             z["blocked"] += 1
     for wh, c in counts.items():
-        u = c["by"]
-        p = people.setdefault(u, {"user": u, "bins": 0, "blocked": 0, "last": ""})
-        p["bins"] += 1
-        if c["pending"]:
-            p["blocked"] += 1
-        if c["at"] > p["last"]:
-            p["last"] = c["at"]
+        team = c.get("team") or [c["by"]]
+        for u in team:
+            p = people.setdefault(u, {"user": u, "bins": 0, "blocked": 0, "last": ""})
+            p["bins"] += 1
+            if c["pending"]:
+                p["blocked"] += 1
+            if c["at"] > p["last"]:
+                p["last"] = c["at"]
         d = c["at"][:10]
         dd = days.setdefault(d, {"day": d, "bins": 0, "people": set()})
         dd["bins"] += 1
-        dd["people"].add(u)
+        dd["people"].update(team)
 
     for p in people.values():
         p["name"] = (frappe.db.get_value("User", p["user"], "full_name")
@@ -246,6 +262,7 @@ def _build_state(doc):
     pct = round(100.0 * len(done) / live, 1) if live else 0.0
     return {
         "no": doc.campaign_no, "status": doc.status,
+        "blind": bool(frappe.utils.cint(doc.get("blind"))),
         "startedOn": str(doc.started_on)[:16],
         "closedOn": str(doc.closed_on)[:16] if doc.closed_on else "",
         "scope": len(scope), "done": len(done), "blocked": len(blocked),
@@ -319,7 +336,7 @@ def _freeze_report(doc):
     """
     from logistics_portal.api.cycle_count import _zone_of
     scope = _scope_of(doc)
-    counts = _counts_in(scope, str(doc.started_on))
+    counts = _counts(doc, scope)
     recos = [c["reco"] for c in counts.values() if c.get("reco")]
     lines, diff_bins, plus, minus, value = [], 0, 0, 0, 0.0
     if recos:
@@ -357,8 +374,8 @@ def _freeze_report(doc):
         z["bins"] += 1
     by_person = {}
     for wh, c in counts.items():
-        p = by_person.setdefault(c["by"], {"user": c["by"], "bins": 0})
-        p["bins"] += 1
+        for u in c.get("team") or [c["by"]]:
+            by_person.setdefault(u, {"user": u, "bins": 0})["bins"] += 1
     for p in by_person.values():
         p["name"] = (frappe.db.get_value("User", p["user"], "full_name")
                      or p["user"].split("@")[0])
@@ -468,7 +485,7 @@ def in_scope(warehouse):
     wh = (warehouse or "").strip()
     if wh not in scope:
         return {"campaign": doc.campaign_no, "inScope": False}
-    c = _counts_in([wh], str(doc.started_on)).get(wh)
+    c = _counts(doc, [wh]).get(wh)
     return {"campaign": doc.campaign_no, "inScope": True,
             "counted": bool(c and not c["pending"]),
             "pending": bool(c and c["pending"]),

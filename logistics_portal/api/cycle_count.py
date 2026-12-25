@@ -229,7 +229,8 @@ def count_boot():
         f"""SELECT name FROM `tabWarehouse`
             WHERE is_group = 0 AND disabled = 0 AND {cond} ORDER BY name""",
         tuple(args))]
-    return {"warehouses": warehouses, "pending": _pending(),
+    from logistics_portal.api import blind_count
+    return {"warehouses": warehouses, "pending": [] if blind_count.hides_numbers() else _pending(),
             "canApprove": _is_manager()}
 
 
@@ -237,6 +238,8 @@ def count_boot():
 def bin_contents(warehouse):
     """What the ledger says is in this bin — the counting sheet."""
     _gate()
+    from logistics_portal.api import blind_count
+    blind_count.guard()
     warehouse = (warehouse or "").strip()
     if not _valid_bin(warehouse):
         frappe.throw(f"{warehouse} is not a countable bin.")
@@ -267,6 +270,8 @@ def item_locations(item_code):
     move. The counter found 3 of 5 and KNOWS the other 2 sit on another
     shelf: the honest record is a transfer, not two reconciliations."""
     _gate()
+    from logistics_portal.api import blind_count
+    blind_count.guard()
     item_code = (item_code or "").strip()
     rows = frappe.db.sql(
         """SELECT warehouse, actual_qty FROM `tabBin`
@@ -519,6 +524,8 @@ def submit_count(warehouse, counts=None, note=None, moves=None):
     from the book go into the draft reconciliation — a clean count creates
     nothing."""
     _gate()
+    from logistics_portal.api import blind_count
+    blind_count.guard()
     warehouse = (warehouse or "").strip()
     if not _valid_bin(warehouse):
         frappe.throw(f"{warehouse} is not a countable bin.")
@@ -684,6 +691,7 @@ def submit_count(warehouse, counts=None, note=None, moves=None):
             "counted": len(seen), "diffs": summary, "moved": moved_entry, "pulled": pulled,
             "posted": bool(post.get("posted")), "held": post.get("kind") or "",
             "heldReason": post.get("reason") or "", "moves": len(post.get("moves") or []),
+            "moveList": post.get("moves") or [],
             "differenceAmount": post.get("differenceAmount", 0)}
 
 
@@ -759,7 +767,8 @@ def _pending():
 @frappe.whitelist()
 def pending_counts():
     _gate()
-    out = {"pending": _pending(), "canApprove": _is_manager(), "autopost": autopost_enabled()}
+    from logistics_portal.api import blind_count
+    out = {"pending": [] if blind_count.hides_numbers() else _pending(), "canApprove": _is_manager(), "autopost": autopost_enabled()}
     if _is_manager():
         out["big"] = big_posts()
         out["bigThreshold"] = big_threshold()
@@ -1724,7 +1733,8 @@ def _pull_sources(shelves=True):
               AND {never} ORDER BY name""",
         tuple([p.lower() for p in _PULL_PARKING_LIKE] + nargs)), 2)
     if shelves:
-        counted = set(_counted_since(_campaign_since()))
+        from logistics_portal.api import blind_count
+        counted = set(_counted_since(_campaign_since())) | blind_count.started_shelves()
         pending = set()
         for n in _registry():
             w = frappe.db.get_value("Stock Reconciliation Item", {"parent": n}, "warehouse")

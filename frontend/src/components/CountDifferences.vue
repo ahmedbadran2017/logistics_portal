@@ -1,0 +1,255 @@
+<template>
+  <div v-if="loading" class="space-y-3">
+    <div class="h-[92px] rounded-2xl bg-stone-100 ring-1 ring-stone-200/60 animate-pulse" />
+    <div class="h-[260px] rounded-2xl bg-stone-50 ring-1 ring-stone-200/60 animate-pulse" />
+  </div>
+  <div v-else-if="failed" class="bg-white rounded-2xl ring-1 ring-stone-200/70 p-6 text-center">
+    <div class="text-[13px] text-stone-600">{{ failed }}</div>
+    <button class="mt-3 h-10 px-4 rounded-lg text-[12.5px] font-semibold bg-stone-100 text-stone-700" @click="load">{{ t('df.retry') }}</button>
+  </div>
+  <div v-else-if="!d.no" class="bg-white rounded-2xl ring-1 ring-stone-200/70 p-8 text-center">
+    <div class="text-[15px] font-bold text-stone-900">{{ t('df.noneTitle') }}</div>
+    <p class="text-[12.5px] text-stone-500 mt-1 max-w-[460px] mx-auto leading-relaxed">{{ t('df.noneBody') }}</p>
+  </div>
+
+  <div v-else class="space-y-4">
+    <!-- What the count says so far, over the lines two people agreed on -->
+    <section class="bg-white rounded-2xl ring-1 ring-stone-200/70 overflow-hidden">
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-px bg-stone-100">
+        <div v-for="k in kpis" :key="k.label" class="bg-white px-4 py-3">
+          <div class="text-[22px] font-extrabold tabular-nums leading-tight" :class="k.cls">{{ k.value }}</div>
+          <div class="text-[12px] font-semibold text-stone-700 mt-0.5">{{ k.label }}</div>
+          <div class="text-[11.5px] text-stone-500 tabular-nums">{{ k.sub }}</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- What waits for the manager -->
+    <section v-if="d.shelves.length" class="bg-white rounded-2xl ring-1 ring-amber-300 overflow-hidden">
+      <div class="px-4 py-2.5 border-b border-stone-100 text-[13px] font-bold text-stone-900">{{ t('df.waiting') }} <span class="tabular-nums text-stone-400">{{ d.shelves.length }}</span></div>
+      <div class="divide-y divide-stone-100">
+        <div v-for="s in d.shelves" :key="s.id" class="px-4 py-3 flex items-center gap-x-3 gap-y-2 flex-wrap">
+          <span class="font-mono text-[14px] font-bold text-stone-900">{{ ltr(s.shelf) }}</span>
+          <div class="min-w-[180px] flex-1">
+            <div class="text-[12.5px] text-stone-800">{{ why(s) }}</div>
+            <div class="text-[11.5px] text-stone-500">{{ s.by.map(ltr).join(' · ') }}</div>
+          </div>
+          <template v-if="s.status === 'held' && s.reco">
+            <router-link :to="{ name: 'CycleCount', query: { old: 1 } }" class="h-10 px-3 rounded-lg text-[12.5px] font-semibold bg-stone-100 text-stone-700 inline-flex items-center">{{ t('df.openQueue') }}</router-link>
+          </template>
+          <template v-else-if="s.status !== 'posting'">
+            <button class="h-10 px-3 rounded-lg text-[12.5px] font-semibold disabled:opacity-50"
+                    :class="arm === 're' + s.id ? 'bg-rose-600 text-white' : 'bg-stone-100 text-stone-700'"
+                    :disabled="busy" @click="act('recount', s, 're')">{{ arm === 're' + s.id ? t('df.sureRecount') : t('df.recount') }}</button>
+            <button v-if="s.status !== 'dispute'" class="h-10 px-3 rounded-lg text-[12.5px] font-semibold text-white disabled:opacity-50"
+                    :class="arm === 'ap' + s.id ? 'bg-emerald-600' : 'bg-[var(--accent-600)]'"
+                    :disabled="busy" @click="act('approve', s, 'ap')">{{ arm === 'ap' + s.id ? t('df.sure') : s.status === 'held' ? t('df.tryAgain') : t('df.approve') }}</button>
+            <button v-else class="h-10 px-3 rounded-lg text-[12.5px] font-semibold text-white bg-[var(--accent-600)]" @click="filter = 'wait'; q = s.shelf">{{ t('df.choose') }}</button>
+          </template>
+        </div>
+      </div>
+    </section>
+
+    <!-- The differences -->
+    <section class="bg-white rounded-2xl ring-1 ring-stone-200/70 overflow-hidden">
+      <div class="px-4 py-3 border-b border-stone-100 space-y-2.5">
+        <div class="flex items-center gap-2 flex-wrap">
+          <button v-for="f in filters" :key="f.key"
+                  class="h-9 px-3 rounded-lg text-[12.5px] font-semibold transition-colors"
+                  :class="filter === f.key ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-600'"
+                  @click="filter = f.key">{{ f.label }} <span class="tabular-nums opacity-70">{{ f.n }}</span></button>
+          <button class="ms-auto h-9 px-3 rounded-lg text-[12.5px] font-semibold text-stone-700 ring-1 ring-stone-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+                  :disabled="!list.length" @click="csv"><Icon name="download" :size="14" />{{ t('camp.export') }}</button>
+        </div>
+        <input v-model.trim="q" :placeholder="t('df.search')" class="w-full h-10 px-3 rounded-lg ring-1 ring-stone-200 text-[13px] focus:outline-none focus:ring-2" style="--tw-ring-color: var(--accent-400)" />
+        <p class="text-[11.5px] text-stone-500 leading-relaxed">{{ t('df.frozen') }}</p>
+      </div>
+      <div v-if="!list.length" class="px-4 py-10 text-center text-[13px] text-stone-500">{{ d.lines.length ? t('df.noMatch') : t('df.noDiff') }}</div>
+      <div v-else class="overflow-x-auto">
+        <table class="w-full text-[12.5px]">
+          <thead>
+            <tr class="text-[11.5px] text-stone-500 border-b border-stone-100">
+              <th class="px-4 py-2 text-start font-semibold">{{ t('df.shelf') }}</th>
+              <th class="px-2 py-2 text-start font-semibold">{{ t('df.item') }}</th>
+              <th class="px-2 py-2 text-end font-semibold">{{ t('df.system') }}</th>
+              <th v-for="n in 3" :key="n" class="px-2 py-2 text-end font-semibold whitespace-nowrap">{{ t('df.c' + n) }}</th>
+              <th class="px-2 py-2 text-end font-semibold">{{ t('df.final') }}</th>
+              <th class="px-2 py-2 text-end font-semibold">{{ t('df.delta') }}</th>
+              <th class="px-2 py-2 text-end font-semibold">{{ t('df.value') }}</th>
+              <th class="px-4 py-2 text-start font-semibold">{{ t('df.state') }}</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-stone-50">
+            <tr v-for="l in list.slice(0, limit)" :key="l.id + l.item" class="align-top">
+              <td class="px-4 py-2.5 font-mono font-bold text-stone-900 whitespace-nowrap">{{ ltr(l.shelf) }}</td>
+              <td class="px-2 py-2.5 min-w-[180px] max-w-[280px]">
+                <div class="text-stone-800 truncate rtl:text-right" dir="auto" :title="l.name">{{ l.name }}</div>
+                <div class="font-mono text-[11px] text-stone-500 truncate">{{ ltr(l.sku || l.item) }}</div>
+              </td>
+              <td class="px-2 py-2.5 text-end tabular-nums text-stone-600">{{ l.system }}</td>
+              <td v-for="k in 3" :key="k" class="px-2 py-2.5 text-end tabular-nums whitespace-nowrap">
+                <template v-if="l.counts[k - 1]">
+                  <button v-if="l.state === 'dispute'" class="min-w-[44px] h-9 px-2 rounded-lg font-bold ring-1 disabled:opacity-50"
+                          :class="arm === key(l, k) ? 'bg-emerald-600 text-white ring-emerald-600' : 'text-[var(--accent-700)] ring-[var(--accent-300)]'"
+                          :disabled="busy" :title="l.counts[k - 1].by" @click="rule(l, k)">{{ arm === key(l, k) ? t('df.sure') : l.counts[k - 1].n }}</button>
+                  <span v-else class="text-stone-700" :title="tip(l.counts[k - 1])">{{ l.counts[k - 1].n }}</span>
+                  <div class="text-[10.5px] text-stone-400 truncate max-w-[84px] ms-auto" dir="auto">{{ l.counts[k - 1].by }}</div>
+                </template>
+                <span v-else class="text-stone-300">—</span>
+              </td>
+              <td class="px-2 py-2.5 text-end tabular-nums font-bold text-stone-900">{{ l.final === null ? '—' : l.final }}</td>
+              <td class="px-2 py-2.5 text-end tabular-nums font-bold whitespace-nowrap" :class="tone(l)">{{ ltr(signed(l.delta)) }}</td>
+              <td class="px-2 py-2.5 text-end tabular-nums whitespace-nowrap" :class="tone(l)">{{ ltr(signed(l.value)) }}</td>
+              <td class="px-4 py-2.5 min-w-[150px]">
+                <div class="font-semibold text-stone-800">{{ label(l) }}</div>
+                <div v-for="(m, i) in l.moves" :key="i" class="text-[11px] text-stone-500">{{ t('df.moved').replace('{n}', m.qty).replace('{a}', ltr(sh(m.from))).replace('{b}', ltr(sh(m.to))) }}</div>
+                <a v-if="l.reco" :href="'/app/stock-reconciliation/' + l.reco" target="_blank" rel="noopener" class="font-mono text-[11px] text-stone-500 underline">{{ ltr(l.reco) }}</a>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <button v-if="list.length > limit" class="w-full h-11 text-[12.5px] font-semibold text-[var(--accent-700)] border-t border-stone-100" @click="limit += 200">{{ t('df.more').replace('{n}', String(list.length - limit)) }}</button>
+      </div>
+    </section>
+
+    <div class="grid md:grid-cols-2 gap-4">
+      <section v-for="b in boards" :key="b.title" class="bg-white rounded-2xl ring-1 ring-stone-200/70 overflow-hidden">
+        <div class="px-4 py-2.5 border-b border-stone-100">
+          <div class="text-[13px] font-bold text-stone-900">{{ b.title }}</div>
+          <div class="text-[11.5px] text-stone-500">{{ b.hint }}</div>
+        </div>
+        <div class="divide-y divide-stone-50 max-h-[320px] overflow-y-auto">
+          <div v-for="r in b.rows" :key="r.name" class="px-4 py-2.5 flex items-center gap-3 text-[12.5px]">
+            <span class="font-semibold text-stone-800 truncate flex-1" dir="auto">{{ r.name }}</span>
+            <span class="text-[11.5px] text-stone-500 tabular-nums">{{ r.shelves }} {{ t('camp.bins') }} · {{ r.lines }} {{ t('cc.lines') }}</span>
+            <span class="tabular-nums font-bold text-stone-900 w-[56px] text-end">{{ r.accuracy === null ? '—' : ltr(r.accuracy + '%') }}</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import Icon from "@/components/ui/Icon.vue";
+import { api, apiPost } from "@/lib/resource";
+import { downloadCsv, stampName } from "@/lib/csvExport.js";
+import { useI18n } from "@/composables/useI18n";
+import { useToast } from "@/composables/useToast";
+
+const { t } = useI18n();
+const { success, warn } = useToast();
+
+const d = ref({ no: null, lines: [], shelves: [] });
+const loading = ref(true);
+const failed = ref("");
+const busy = ref(false);
+const arm = ref("");
+const filter = ref("all");
+const q = ref("");
+const limit = ref(200);
+
+const ltr = (s) => `\u2066${s}\u2069`;
+const sh = (w) => String(w || "").replace(" - JM", "");
+const fmt = (v) => Number(v || 0).toLocaleString("en-US", { maximumFractionDigits: 0 });
+const signed = (v) => (v > 0 ? "+" : "") + fmt(v);
+const tone = (l) => (l.state !== "final" ? "text-stone-400" : l.kind === "misplaced" ? "text-sky-700" : l.delta < 0 ? "text-rose-600" : l.delta > 0 ? "text-emerald-600" : "text-stone-400");
+const key = (l, k) => `${l.id}|${l.item}|${k}`;
+const label = (l) => t(l.state === "final" ? "df.k_" + l.kind : "df.s_" + l.state);
+// What was typed, when it is not the number shown: pieces in totes or movement
+// between the counts moved it.
+const tip = (c) => (c.raw === c.n ? c.by : t("df.raw").replace("{a}", c.by).replace("{n}", c.raw));
+function serverText(s) {
+  const m = /^lp:([A-Za-z0-9_]+)(?:\|(.*))?$/.exec(s || "");
+  return m ? String(t("srv." + m[1], s)).replace("{0}", m[2] || "") : s;
+}
+function why(s) {
+  if (s.status === "approval") return t("df.w_approval").replace("{v}", ltr(signed(s.value)));
+  if (s.status === "dispute") return t("df.w_dispute").replace("{n}", String(s.lines));
+  if (s.status === "posting") return t("df.w_posting");
+  const k = s.held?.kind;
+  return t("df.w_held") + ": " + (k === "rate" ? t("cc.skippedRate") : k === "pair" ? t("cc.heldPair") : k === "queue" ? t("df.w_queue") : serverText(s.held?.reason) || "—");
+}
+
+const kpis = computed(() => {
+  const x = d.value.totals;
+  return [
+    { label: t("df.missing"), value: fmt(x.missing), sub: `${fmt(x.lost)} MAD`, cls: x.missing ? "text-rose-600" : "text-stone-900" },
+    { label: t("df.extra"), value: fmt(x.extra), sub: `${fmt(x.found)} MAD`, cls: x.extra ? "text-emerald-600" : "text-stone-900" },
+    { label: t("df.misplaced"), value: fmt(x.misplaced), sub: t("df.misplacedSub"), cls: x.misplaced ? "text-sky-700" : "text-stone-900" },
+    { label: t("df.accuracy"), value: x.accuracy === null ? "—" : ltr(x.accuracy + "%"), sub: t("df.ofLines").replace("{n}", fmt(x.lines)), cls: "text-stone-900" },
+  ];
+});
+const TESTS = {
+  all: () => true,
+  missing: (l) => l.state === "final" && l.kind === "missing",
+  extra: (l) => l.state === "final" && l.kind === "extra",
+  misplaced: (l) => l.kind === "misplaced",
+  wait: (l) => l.state !== "final",
+};
+const filters = computed(() => Object.keys(TESTS).map((k) => ({ key: k, label: t("df.f_" + k), n: d.value.lines.filter(TESTS[k]).length })));
+const list = computed(() => {
+  const s = q.value.toLowerCase();
+  return d.value.lines.filter((l) => TESTS[filter.value](l)
+    && (!s || l.shelf.toLowerCase().startsWith(s) || l.sku.toLowerCase().includes(s) || l.item.includes(s) || l.name.toLowerCase().includes(s)));
+});
+const boards = computed(() => [
+  { title: t("df.byAisle"), hint: t("df.byAisleHint"), rows: d.value.zones.map((z) => ({ ...z, name: z.zone })) },
+  { title: t("df.byPerson"), hint: t("df.byPersonHint"), rows: d.value.people },
+]);
+
+async function load(quiet) {
+  if (quiet !== true) loading.value = true;
+  try { d.value = await api("blind_count.differences"); failed.value = ""; }
+  catch (e) { if (quiet !== true) failed.value = String(e.message || e); }
+  finally { loading.value = false; }
+}
+
+let off = null;
+function confirmFirst(k) {
+  clearTimeout(off);
+  if (arm.value === k) { arm.value = ""; return true; }
+  arm.value = k;
+  off = setTimeout(() => { arm.value = ""; }, 4000);
+  return false;
+}
+async function run(method, args, title) {
+  busy.value = true;
+  try {
+    const r = await apiPost("blind_count." + method, args);
+    if (r.status === "held") warn(t("df.w_held"), serverText(r.held?.reason) || "");
+    else success(title, "");
+  } catch (e) {
+    warn(t("df.actFail"), String(e.message || e));
+  } finally {
+    busy.value = false;
+    load(true);
+  }
+}
+function act(method, s, p) {
+  if (confirmFirst(p + s.id)) run(method, { id: s.id }, t(method === "approve" ? "df.approved" : "df.recounted"));
+}
+function rule(l, k) {
+  if (confirmFirst(key(l, k))) run("rule", { id: l.id, item: l.item, pick: k }, t("df.ruled"));
+}
+
+function csv() {
+  const cols = ["shelf", "sku", "item", "name", "system", "c1", "by1", "c2", "by2", "c3", "by3", "final", "delta", "value", "state", "reco"];
+  const names = { shelf: "df.shelf", name: "df.item", system: "df.system", c1: "df.c1", c2: "df.c2", c3: "df.c3", final: "df.final", delta: "df.delta", value: "df.value", state: "df.state", reco: "df.reco" };
+  downloadCsv(stampName(`count-${d.value.no}-differences`),
+    cols.map((k) => ({ key: k, label: names[k] ? t(names[k]) : k.startsWith("by") ? t("df.who") + " " + k[2] : k.toUpperCase() })),
+    list.value.map((l) => ({
+      ...l, state: label(l),
+      ...Object.fromEntries([0, 1, 2].flatMap((i) => [["c" + (i + 1), l.counts[i]?.n], ["by" + (i + 1), l.counts[i]?.by]])),
+    })));
+}
+
+// Live while somebody is looking at it, and never under an armed button.
+let tick = null;
+onMounted(() => {
+  load();
+  tick = setInterval(() => { if (!document.hidden && !busy.value && !arm.value) load(true); }, 30000);
+});
+onBeforeUnmount(() => { clearInterval(tick); clearTimeout(off); });
+</script>
