@@ -25,6 +25,7 @@ Keys:
 import json
 
 import frappe
+from logistics_portal.api import kv
 
 DEFAULTS = {
     "cutoff": "14:00",
@@ -108,12 +109,17 @@ def save_ops_settings(settings=None):
     # The two scorecard knobs persist to their own keys; everything else rides
     # in the ops JSON. dayTarget/hourlyStandard are deliberately EXCLUDED from
     # the JSON so a stale copy can't shadow the dedicated storage on read.
-    frappe.db.set_default("lp_day_target", out["dayTarget"])
-    frappe.db.set_default("lp_floor_target", out["hourlyStandard"])
-    frappe.db.set_default(_KEY, json.dumps(
+    kv.set_default("lp_day_target", out["dayTarget"])
+    kv.set_default("lp_floor_target", out["hourlyStandard"])
+    kv.set_default(_KEY, json.dumps(
         {k: out[k] for k in DEFAULTS if k not in ("dayTarget", "hourlyStandard")}))
-    # These caches bake in cutoff/threshold-derived numbers.
+    # These caches bake in cutoff/threshold-derived numbers. (kv.set_default
+    # no longer wipes the whole site cache, so the list has to be complete:
+    # short-pick cooldown, low threshold, cutoff in the CF report, suggester.)
     for k in ("lp_board_summary", "lp_pick_avail", "lp_consolidation",
-              "lp_problem_radar", "lp_leaderboard"):
+              "lp_problem_radar", "lp_leaderboard", "lp_short_shelf_active",
+              "lp_sku_dupes"):
         frappe.cache().delete_value(k)
+    for pat in ("lp_suggest", "lp_cf_report_", "lp_board_sups:"):
+        frappe.cache().delete_keys(pat)
     return get_ops()

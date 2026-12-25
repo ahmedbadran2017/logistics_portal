@@ -27,6 +27,7 @@ import re
 
 import frappe
 from frappe.utils import now_datetime, add_to_date
+from logistics_portal.api import kv
 
 DT = "LP Delivery Feedback"
 _CO = "Justyol Morocco"
@@ -177,7 +178,7 @@ def save_settings(payload=None):
             cur[k] = _DEFAULTS[k]
     for k in ("positiveWords", "negativeWords"):
         cur[k] = [str(w).strip() for w in (cur.get(k) or []) if str(w).strip()]
-    frappe.db.set_default(_SETTINGS_KEY, json.dumps(cur, ensure_ascii=False))
+    kv.set_default(_SETTINGS_KEY, json.dumps(cur, ensure_ascii=False))
     frappe.db.commit()
     return {"ok": True, "settings": cur}
 

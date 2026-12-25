@@ -32,6 +32,7 @@ from frappe.utils import now_datetime
 
 from logistics_portal.api.catalog_hub.problems import _require_manager
 from logistics_portal.api.catalog_hub.sync import shopify_graphql
+from logistics_portal.api import kv
 
 _STATE_KEY = "lp_bundle_sync_state"
 _LOCK_KEY = "lp_bundle_sync_lock"
@@ -245,7 +246,7 @@ def _orphan_boxes():
 
 
 def _save_state(state):
-    frappe.db.set_default(_STATE_KEY, json.dumps(state, default=str))
+    kv.set_default(_STATE_KEY, json.dumps(state, default=str))
     frappe.db.commit()
 
 

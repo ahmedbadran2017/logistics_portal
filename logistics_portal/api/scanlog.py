@@ -20,6 +20,7 @@ every activity question slices on.
 """
 
 import frappe
+from logistics_portal.api import kv
 
 DT = "LP Scan Event"
 
@@ -209,7 +210,7 @@ def backfill_manifest_history():
             n += 1
         except Exception:
             continue
-    frappe.db.set_default("lp_scanlog_backfilled", "1")
+    kv.set_default("lp_scanlog_backfilled", "1")
     frappe.db.commit()
     return {"seeded": n}
 

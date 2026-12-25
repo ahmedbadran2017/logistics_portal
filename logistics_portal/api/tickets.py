@@ -19,6 +19,7 @@ the portal manager or the section's own admins.
 """
 
 import frappe
+from logistics_portal.api import kv
 
 
 def _site_now():
@@ -194,8 +195,12 @@ def save_cs_settings(settings=None):
                 frappe.throw(f"{a} has no contact-center role — assign one "
                              "in Team first.")
         out["admins"] = admins[:10]
-    frappe.db.set_default(_CS_KEY, _json.dumps(out))
+    kv.set_default(_CS_KEY, _json.dumps(out))
     frappe.db.commit()
+    try:   # the contact-center lane counts read these; no site-wide wipe any more
+        frappe.cache().delete_keys("lp_lane_counts_")
+    except Exception:
+        pass
     return {"ok": True, **out}
 
 

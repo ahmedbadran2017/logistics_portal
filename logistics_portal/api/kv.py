@@ -19,7 +19,8 @@ def set_default(key, value, parent="__default"):
     site-wide cache clear. value None deletes the key."""
     value = None if value is None else str(value)
     rows = frappe.db.get_values("DefaultValue", {"parent": parent, "defkey": key},
-                                ["name", "defvalue"], as_dict=True)
+                                ["name", "defvalue"], as_dict=True,
+                                for_update=True)   # as frappe does: two first writes must not both insert
     if len(rows) == 1 and value is not None and rows[0].defvalue == value:
         return
     if rows:
@@ -33,6 +34,15 @@ def set_default(key, value, parent="__default"):
             "defkey": key,
             "defvalue": value,
         }).insert(ignore_permissions=True)
+    _forget(parent)
+    # Again once the row is really there (or really gone): a request that reads
+    # between the drop above and our commit puts the OLD value back in the hash,
+    # and with no site-wide wipe around any more nothing else would remove it.
+    frappe.db.after_commit.add(lambda: _forget(parent))
+    frappe.db.after_rollback.add(lambda: _forget(parent))
+
+
+def _forget(parent):
     frappe.cache().hdel("defaults", parent)
 
 

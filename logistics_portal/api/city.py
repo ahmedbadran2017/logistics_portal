@@ -13,6 +13,7 @@ here. Dispatcher / manager only.
 """
 
 import frappe
+from logistics_portal.api import kv
 
 
 def _site_now():
@@ -74,8 +75,10 @@ def _add_manual_city(city):
     if city.lower() in {c.lower() for c in cur}:
         return
     cur.append(city)
-    frappe.db.set_default(_MANUAL_KEY, _j.dumps(cur))
+    kv.set_default(_MANUAL_KEY, _j.dumps(cur))
     frappe.cache().delete_value("lp_cathedis_cities")
+    # The confirmation lane's City Check chip counts against the same list.
+    frappe.cache().delete_keys("lp_cf_citycheck_")
 
 
 # City strings Cathedis itself refused ("Ville introuvable: X" in the error

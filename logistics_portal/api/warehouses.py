@@ -10,6 +10,7 @@ import json
 import re
 
 import frappe
+from logistics_portal.api import kv
 
 # Always-off structural families (LIKE patterns) — transit/quarantine stock that
 # is never sellable off the shelf, whatever the settings say. Goods In Transit /
@@ -262,7 +263,7 @@ def save_warehouse_settings(excluded=None, sellable=None):
     if isinstance(excluded, str):
         excluded = json.loads(excluded)
     excluded = [str(x).strip() for x in (excluded or []) if str(x).strip()]
-    frappe.db.set_default(_KEY, json.dumps(excluded))
+    kv.set_default(_KEY, json.dumps(excluded))
     if sellable is not None:
         if isinstance(sellable, str):
             sellable = json.loads(sellable)
@@ -273,12 +274,17 @@ def save_warehouse_settings(excluded=None, sellable=None):
         # anyway. Filtering by our own list would have saved an empty
         # sellable set and quietly reverted the whole thing.
         keep = sorted({str(x).strip() for x in (sellable or []) if str(x).strip()})
-        frappe.db.set_default(_SELL_KEY, json.dumps(keep))
+        kv.set_default(_SELL_KEY, json.dumps(keep))
     # The policy scopes EVERY stock view — bust every cache built on it so a
     # toggle takes effect immediately across the portal, not after TTLs.
+    # (kv.set_default above no longer wipes the whole site cache, which used
+    # to hide any key missing from this list: restock zone rows, the slotting
+    # plans' excluded-letter guard and the batch suggester read it too.)
     for k in ("lp_board_summary", "lp_pick_avail", "lp_consolidation",
-              "lp_sku_dupes", "lp_problem_radar"):
+              "lp_sku_dupes", "lp_problem_radar", "lp_restock_zone_rows"):
         frappe.cache().delete_value(k)
+    for pat in ("lp_slotting_", "lp_suggest", "lp_board_sups:", "lp_board_cities:"):
+        frappe.cache().delete_keys(pat)
     return {"ok": True, "excluded": excluded}
 
 

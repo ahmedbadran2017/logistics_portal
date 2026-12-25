@@ -26,6 +26,7 @@ import json
 
 import frappe
 from frappe.utils import now_datetime
+from logistics_portal.api import kv
 
 # Digits-only, last 9 — the Moroccan subscriber number without the country
 # code or the leading zero, however the phone happens to be punctuated.
@@ -310,7 +311,7 @@ def save_segment_settings(settings=None):
         frappe.throw("The 'good' threshold can't sit below the 'watch' one.")
     if "exceptionCountsAsFailure" in settings:
         out["exceptionCountsAsFailure"] = 1 if settings["exceptionCountsAsFailure"] else 0
-    frappe.db.set_default(_SEG_KEY, json.dumps(out))
+    kv.set_default(_SEG_KEY, json.dumps(out))
     frappe.db.commit()
     # Every cached verdict was computed under the old rules — including the
     # section dashboard's headline distribution, which is cached for an hour
@@ -424,7 +425,7 @@ def flag_customer(phone, flag="", note=""):
     # customer, and when, stays on record.
     entry = {"flag": flag, "by": frappe.session.user,
              "at": str(now_datetime())[:16], "note": (note or "").strip()[:140]}
-    frappe.db.set_default(f"lp_flag_{d}", _json.dumps(entry))
+    kv.set_default(f"lp_flag_{d}", _json.dumps(entry))
     frappe.db.commit()
     bust(phone)
     return {"ok": True, "flag": entry if flag else None}

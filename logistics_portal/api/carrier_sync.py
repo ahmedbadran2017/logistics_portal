@@ -22,6 +22,7 @@ import json
 
 import frappe
 from frappe.utils import add_days, now_datetime, nowdate
+from logistics_portal.api import kv
 
 _ON = "lp_carrier_sync"
 _LAST = "lp_carrier_sync_last"
@@ -43,7 +44,7 @@ def _is_manager():
 def set_enabled(on=1):
     if not _is_manager():
         frappe.throw("Only a manager can change this.", frappe.PermissionError)
-    frappe.db.set_default(_ON, "1" if int(on or 0) else "0")
+    kv.set_default(_ON, "1" if int(on or 0) else "0")
     frappe.db.commit()
     return status()
 
@@ -200,7 +201,7 @@ def reconcile(days=_RECON_DAYS):
            "unacknowledged": unack[:300], "unackN": len(unack),
            "unackValue": round(sum(x["value"] for x in unack)),
            "leaked": leaked[:300], "leakedN": len(leaked)}
-    frappe.db.set_default(_RECON, json.dumps(out, default=str))
+    kv.set_default(_RECON, json.dumps(out, default=str))
     return out
 
 
@@ -480,7 +481,7 @@ def run(force=False):
         frappe.log_error(frappe.get_traceback()[-2500:], "carrier_sync.run")
     finally:
         try:
-            frappe.db.set_default(_LAST, json.dumps(out))
+            kv.set_default(_LAST, json.dumps(out))
             frappe.db.commit()
         except Exception:
             pass

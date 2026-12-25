@@ -29,6 +29,7 @@ import json
 
 import frappe
 from frappe.utils import nowdate
+from logistics_portal.api import kv
 
 CATHEDIS, SENDIT = "Cathedis", "Sendit"
 _KEY = "lp_carrier_settings"
@@ -60,7 +61,7 @@ def settings():
 
 
 def _save(s):
-    frappe.db.set_default(_KEY, json.dumps(s, ensure_ascii=False))
+    kv.set_default(_KEY, json.dumps(s, ensure_ascii=False))
     frappe.db.commit()
 
 

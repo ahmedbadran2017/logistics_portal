@@ -7,6 +7,7 @@ lead follows her floor without portal-manager powers).
 
 import frappe
 from frappe.utils import now_datetime
+from logistics_portal.api import kv
 
 
 def _gate():
@@ -308,7 +309,7 @@ def reprice_stale_rescue_weights():
                 pts[k] = new
                 changed.append(f"{k} {old}->{new}")
         if changed:
-            frappe.db.set_default(_BONUS_KEY, _json.dumps(saved))
+            kv.set_default(_BONUS_KEY, _json.dumps(saved))
             frappe.db.commit()
             frappe.logger().info("bonus: re-priced stale rescue weights: "
                                  + ", ".join(changed))
@@ -396,7 +397,7 @@ def save_bonus_settings(settings=None):
                 mo[k] = v
         if isinstance(m.get("weeklyTop"), list):
             mo["weeklyTop"] = [max(0, float(x)) for x in m["weeklyTop"][:3]]
-    frappe.db.set_default(_BONUS_KEY, _json.dumps(out))
+    kv.set_default(_BONUS_KEY, _json.dumps(out))
     frappe.db.commit()
     return {"ok": True, **out}
 
@@ -496,7 +497,7 @@ def set_bonus_approval(group, month, amounts=None, note="", state="approved"):
            "by": frappe.session.user, "at": str(now_datetime())[:19], "system": system,
            "suggestion": suggestion,
            "total": sum(clean.values())}
-    frappe.db.set_default(_APPROVAL_KEY.format(group=group, month=month), _json.dumps(rec))
+    kv.set_default(_APPROVAL_KEY.format(group=group, month=month), _json.dumps(rec))
     frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "User",
                     "reference_name": frappe.session.user,
                     "content": f"Bonus {group} {month} {state}: {len(clean)} people, "
@@ -515,7 +516,7 @@ def reopen_bonus_approval(group, month):
     a["state"] = "draft"
     a["reopenedBy"] = frappe.session.user
     a["reopenedAt"] = str(now_datetime())[:19]
-    frappe.db.set_default(_APPROVAL_KEY.format(group=group, month=month), _json.dumps(a))
+    kv.set_default(_APPROVAL_KEY.format(group=group, month=month), _json.dumps(a))
     frappe.db.commit()
     return {"ok": True, **a}
 

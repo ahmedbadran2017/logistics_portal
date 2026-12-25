@@ -4,6 +4,7 @@ import builtins
 
 import frappe
 from frappe.utils import now_datetime
+from logistics_portal.api import kv
 
 def _back_in_house_join(so_col="so.name", alias="bk"):
     from logistics_portal.api.returns import back_in_house_join
@@ -3136,7 +3137,7 @@ def restore_resurrected_cancels():
         except Exception:
             frappe.log_error(frappe.get_traceback()[:2000],
                              "restore_resurrected_cancels")
-    frappe.db.set_default("lp_tkt3709664_restored", "1")
+    kv.set_default("lp_tkt3709664_restored", "1")
     frappe.db.commit()
 
 
@@ -3192,7 +3193,7 @@ def restore_resurrected_cancels_2():
         except Exception:
             frappe.log_error(frappe.get_traceback()[:2000],
                              "restore_resurrected_cancels_2")
-    frappe.db.set_default("lp_uncancel_pass2", "1")
+    kv.set_default("lp_uncancel_pass2", "1")
     frappe.db.commit()
 
 

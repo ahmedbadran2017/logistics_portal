@@ -39,6 +39,7 @@ and the audit trail already lives in the order's comment.
 import json
 
 import frappe
+from logistics_portal.api import kv
 
 _KEY = "lp_short_shelf"
 _CACHE = "lp_short_shelf_active"
@@ -108,8 +109,12 @@ def mark(item_code, warehouse, qty=1):
     k = "%s||%s" % (item_code, warehouse)
     prev = _entry(data[k])[1] if k in data else 0.0
     data[k] = {"at": str(now_datetime())[:19], "qty": prev + qty}
-    frappe.db.set_default(_KEY, json.dumps(data))
+    kv.set_default(_KEY, json.dumps(data))
     frappe.cache().delete_value(_CACHE)
+    # The next order must not be promised, or batched onto, the shelf just
+    # reported empty.
+    frappe.cache().delete_value("lp_pick_avail")
+    frappe.cache().delete_keys("lp_suggest")
 
 
 def clear(item_code, warehouse=None):
@@ -126,7 +131,7 @@ def clear(item_code, warehouse=None):
             data.pop(k, None)
             gone += 1
     if gone:
-        frappe.db.set_default(_KEY, json.dumps(data))
+        kv.set_default(_KEY, json.dumps(data))
         frappe.cache().delete_value(_CACHE)
     return gone
 

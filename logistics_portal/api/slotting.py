@@ -16,6 +16,7 @@ import re
 
 import frappe
 from frappe.utils import now_datetime
+from logistics_portal.api import kv
 
 _CO = "Justyol Morocco"
 _ROLES = ("manager", "dispatcher")
@@ -724,7 +725,7 @@ def save_roles(roles):
     if not out["A"]:
         frappe.throw("The fast zone needs at least one aisle.")
 
-    frappe.db.set_default(_ROLES_KEY, json.dumps(out))
+    kv.set_default(_ROLES_KEY, json.dumps(out))
     frappe.cache().delete_keys("lp_slotting_")
     return {"ok": True, "roles": out}
 
@@ -858,7 +859,7 @@ def freeze_plan(days=90):
         frappe.throw("Only a manager can start a re-slot.", frappe.PermissionError)
     days = min(max(int(days or 90), 7), 365)
     cls, _t = _abc(_velocity(days))
-    frappe.db.set_default(_PLAN_KEY, json.dumps({
+    kv.set_default(_PLAN_KEY, json.dumps({
         "cls": cls, "days": days, "by": frappe.session.user,
         "startedAt": str(now_datetime())[:19],
     }))
@@ -868,7 +869,7 @@ def freeze_plan(days=90):
     baseline = _wave_totals(days)
     raw = json.loads(frappe.db.get_default(_PLAN_KEY))
     raw["waveBaseline"] = baseline
-    frappe.db.set_default(_PLAN_KEY, json.dumps(raw))
+    kv.set_default(_PLAN_KEY, json.dumps(raw))
     frappe.cache().delete_keys("lp_slotting_")
     return {"ok": True, "plan": _plan_summary()}
 
@@ -880,6 +881,6 @@ def end_plan():
     from logistics_portal.api.auth import resolve_role
     if resolve_role(frappe.session.user) != "manager":
         frappe.throw("Only a manager can end a re-slot.", frappe.PermissionError)
-    frappe.db.set_default(_PLAN_KEY, "")
+    kv.set_default(_PLAN_KEY, "")
     frappe.cache().delete_keys("lp_slotting_")
     return {"ok": True}

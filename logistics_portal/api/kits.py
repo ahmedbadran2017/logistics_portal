@@ -27,6 +27,7 @@ import json
 
 import frappe
 from frappe.utils import cint, flt, now_datetime
+from logistics_portal.api import kv
 
 COMPANY = "Justyol Morocco"
 RECIPES_KEY = "lp_kit_recipes"
@@ -265,7 +266,7 @@ def save_recipes(recipes_json):
             frappe.throw(f"{kit}: a kit needs at least one component.")
         clean.append({"kit": kit, "yield": max(cint(r.get("yield")), 1), "components": comps,
                       "target": (r.get("target") or "").strip()})
-    frappe.db.set_default(RECIPES_KEY, json.dumps(clean))
+    kv.set_default(RECIPES_KEY, json.dumps(clean))
     frappe.db.commit()
     return {"ok": True, "kits": [_card(r) for r in clean]}
 

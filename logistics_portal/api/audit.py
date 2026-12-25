@@ -8,6 +8,7 @@
 
 import frappe
 from frappe.utils import nowdate
+from logistics_portal.api import kv
 
 
 def run_rule_engine():
@@ -174,7 +175,7 @@ def _run_digest():
     data = _json.loads(text)
     data["generatedAt"] = str(frappe.utils.now_datetime())[:19]
     data["model"] = resp.model
-    frappe.db.set_default(DIGEST_KEY, _json.dumps(data, ensure_ascii=False))
+    kv.set_default(DIGEST_KEY, _json.dumps(data, ensure_ascii=False))
     frappe.db.commit()
     return data
 

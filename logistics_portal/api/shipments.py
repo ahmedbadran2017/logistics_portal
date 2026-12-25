@@ -26,6 +26,7 @@ import re
 
 import frappe
 from frappe.utils import now_datetime
+from logistics_portal.api import kv
 
 _CO = "Justyol Morocco"
 _SETTINGS_KEY = "lp_ship_settings"
@@ -195,7 +196,7 @@ def save_settings(payload=None):
         if not is_ops_admin():
             frappe.throw("lp:managerOnly", frappe.PermissionError)
         cur["admins"] = [str(u).strip().lower() for u in payload["admins"] if str(u).strip()][:30]
-    frappe.db.set_default(_SETTINGS_KEY, json.dumps(cur))
+    kv.set_default(_SETTINGS_KEY, json.dumps(cur))
     frappe.db.commit()
     invalidate_cache()
     return {"ok": True, "settings": cur}

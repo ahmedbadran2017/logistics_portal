@@ -4,6 +4,7 @@ import json
 
 import frappe
 from frappe.utils import add_days, getdate, now_datetime, nowdate
+from logistics_portal.api import kv
 
 
 def capture_packer(doc, method=None):
@@ -814,7 +815,7 @@ def _save_manifest_template(sh):
             if isinstance(rows, list):
                 d[ct] = [{k: v for k, v in r.items() if k not in _TPL_SYS_KEYS}
                          for r in rows if isinstance(r, dict)]
-        frappe.db.set_default(_TPL_KEY, frappe.as_json(d))
+        kv.set_default(_TPL_KEY, frappe.as_json(d))
     except Exception:
         # A failed snapshot must never break a manifest close.
         frappe.log_error(frappe.get_traceback(), "logistics_portal.manifest_template")
@@ -1181,7 +1182,7 @@ def _snapshot_departed(sh):
            FROM `tabDelivery Note Item` di JOIN `tabSales Order` so ON so.name = di.against_sales_order
            WHERE di.parent IN %s AND so.custom_logistics_status IN %s""", (tuple(dns), _DEPARTED))}
     if dn_st or so_st:
-        frappe.db.set_default(_SNAP_PREFIX + sh.name, json.dumps(
+        kv.set_default(_SNAP_PREFIX + sh.name, json.dumps(
             {"at": str(now_datetime())[:19], "dn": dn_st, "so": so_st}))
     frappe.enqueue("logistics_portal.api.shipping.restore_departed", queue="long",
                    enqueue_after_commit=True, job_name=f"lp_restore_departed_{sh.name}")

@@ -1,6 +1,7 @@
 """Authentication & logistics-role resolution for the portal SPA."""
 
 import frappe
+from logistics_portal.api import kv
 
 # Seed role map — used until User.custom_logistics_role is populated.
 # Roles are emergent from the stage a person touches, not their ERPNext title
@@ -198,7 +199,7 @@ def set_member_pages(user, hidden=None):
         m[user] = hidden
     else:
         m.pop(user, None)
-    frappe.db.set_default(_PAGES_KEY, _json.dumps(m))
+    kv.set_default(_PAGES_KEY, _json.dumps(m))
     frappe.db.commit()
     return {"ok": True, "user": user, "hidden": hidden}
 
@@ -305,8 +306,11 @@ def set_floor_target(value):
         frappe.throw("Target must be a number.")
     if not (1 <= v <= 2000):
         frappe.throw("Target must be between 1 and 2000.")
-    frappe.db.set_default("lp_day_target", v)
-    frappe.cache().delete_value("lp_leaderboard")
+    kv.set_default("lp_day_target", v)
+    # Same caches settings.save_ops forgets for dayTarget (kv.set_default no
+    # longer wipes the whole site cache).
+    for k in ("lp_leaderboard", "lp_board_summary", "lp_problem_radar"):
+        frappe.cache().delete_value(k)
     return {"ok": True, "target": v}
 
 

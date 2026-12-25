@@ -38,6 +38,7 @@ import re
 
 import frappe
 from frappe.utils import add_to_date, now_datetime
+from logistics_portal.api import kv
 
 DT = "LP CS Request"
 _CO = "Justyol Morocco"
@@ -946,8 +947,9 @@ def save_test_phones(phones=""):
         phones = _json.loads(phones or "[]")
     keys = sorted({re.sub(r"\D", "", str(x))[-9:] for x in (phones or [])
                    if len(re.sub(r"\D", "", str(x))) >= 9})
-    frappe.db.set_default(_TEST_KEY, _json.dumps(keys))
+    kv.set_default(_TEST_KEY, _json.dumps(keys))
     frappe.db.commit()
+    _bust()   # the cached tab counts skip test phones; no site-wide wipe any more
     return {"ok": True, "phones": keys}
 
 

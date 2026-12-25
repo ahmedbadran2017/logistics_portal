@@ -20,6 +20,7 @@ import frappe
 from frappe.utils import now_datetime
 
 from logistics_portal.api import clock
+from logistics_portal.api import kv
 
 STAGES = ("to_pick", "picking", "sorting", "label", "packed", "manifest", "shipped")
 
@@ -68,7 +69,7 @@ def save_settings(payload=None):
     for k in _DEFAULTS:
         if k in (payload or {}):
             cfg[k] = max(1, min(int(payload[k] or _DEFAULTS[k]), 1440))
-    frappe.db.set_default(_KEY, json.dumps(cfg))
+    kv.set_default(_KEY, json.dumps(cfg))
     frappe.db.commit()
     return cfg
 
@@ -166,7 +167,7 @@ def snooze(pick_list, minutes=30, note=""):
     # drop expired entries while here
     v = {k: x for k, x in v.items() if frappe.utils.get_datetime(x) > now_datetime()}
     v[pick_list] = str(until)[:19]
-    frappe.db.set_default(_SNOOZE, json.dumps(v))
+    kv.set_default(_SNOOZE, json.dumps(v))
     try:
         frappe.get_doc({"doctype": "Comment", "comment_type": "Comment", "reference_doctype": "Pick List",
                         "reference_name": pick_list,

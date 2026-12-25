@@ -17,6 +17,7 @@ from datetime import date
 from frappe.utils import add_to_date, flt, get_datetime, now_datetime
 
 from logistics_portal.api import clock as _clock
+from logistics_portal.api import kv
 
 # The queues this lane owns. Orders leave the lane on Confirm/Cancel.
 QUEUES = {
@@ -2117,8 +2118,18 @@ def save_cf_settings(settings=None):
                 frappe.throw(f"{a} has no contact-center role — assign one "
                              "in Team first.")
         out["admins"] = admins[:10]
-    frappe.db.set_default(_CF_KEY, _json.dumps(out))
+    kv.set_default(_CF_KEY, _json.dumps(out))
     frappe.db.commit()
+    # kv.set_default no longer wipes the site cache, so forget the cached
+    # answers built on these settings (day target mode/number, SLA hours,
+    # own reasons) — the change shows on the next load, as before.
+    try:
+        for pat in ("lp_cf_target_", "lp_myrep_", "lp_cf_report_", "lp_lane_counts_",
+                    "lp_cf_pulse"):
+            frappe.cache().delete_keys(pat)
+        frappe.cache().delete_value("lp_cc_speed")
+    except Exception:
+        pass
     return {"ok": True, **out}
 
 
@@ -3709,7 +3720,7 @@ def _pins_write(user, names):
         data[user] = names[:_PIN_CAP]
     else:
         data.pop(user, None)
-    frappe.db.set_default(_PIN_KEY, json.dumps(data))
+    kv.set_default(_PIN_KEY, json.dumps(data))
 
 
 @frappe.whitelist(methods=["POST"])

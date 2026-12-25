@@ -18,6 +18,7 @@ import frappe
 from frappe.utils import nowdate, nowtime
 
 from logistics_portal.api.stock_moves import _movable_condition
+from logistics_portal.api import kv
 
 _REG = "lp_cycle_counts"
 
@@ -85,7 +86,7 @@ def _remember_voucher(name):
     v = _own_vouchers()
     if name not in v:
         v.append(name)
-        frappe.db.set_default(_OWN, json.dumps(v[-500:]))
+        kv.set_default(_OWN, json.dumps(v[-500:]))
 
 
 def _own_sql():
@@ -852,7 +853,7 @@ def set_big_threshold(mad=5000):
     if not _is_manager():
         frappe.throw("Only a manager can change this.", frappe.PermissionError)
     v = max(500.0, min(float(mad or 5000), 1000000.0))
-    frappe.db.set_default(_BIG, str(v))
+    kv.set_default(_BIG, str(v))
     frappe.db.commit()
     return {"threshold": v}
 
@@ -927,7 +928,7 @@ def set_autopost(on=1):
     or waits in the queue for an approval."""
     if not _is_manager():
         frappe.throw("Only a manager can change this.", frappe.PermissionError)
-    frappe.db.set_default(_AUTOPOST, "1" if int(on or 0) else "0")
+    kv.set_default(_AUTOPOST, "1" if int(on or 0) else "0")
     frappe.db.commit()
     return {"autopost": autopost_enabled()}
 
@@ -1682,7 +1683,7 @@ def set_pull(on=1):
     anything posts as a gain."""
     if not _is_manager():
         frappe.throw("Only a manager can change this.", frappe.PermissionError)
-    frappe.db.set_default(_PULL, "1" if int(on or 0) else "0")
+    kv.set_default(_PULL, "1" if int(on or 0) else "0")
     frappe.db.commit()
     return {"ok": True, "on": pull_enabled()}
 

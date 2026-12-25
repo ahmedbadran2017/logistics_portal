@@ -2,6 +2,7 @@
 
 import frappe
 from frappe.utils import flt
+from logistics_portal.api import kv
 
 
 # ---------------------------------------------------------------------------
@@ -2465,7 +2466,7 @@ def snapshot_draft_holds():
     t["date"] = nowdate()
     hist = [h for h in _draft_history() if h.get("date") != t["date"]]
     hist.append(t)
-    frappe.db.set_default(_DRAFT_RADAR_KEY, _json.dumps(hist[-120:]))
+    kv.set_default(_DRAFT_RADAR_KEY, _json.dumps(hist[-120:]))
     frappe.db.commit()
     return t
 
@@ -3208,7 +3209,7 @@ def _ap_runs():
 def _ap_record(entry):
     import json
     runs = [entry] + _ap_runs()
-    frappe.db.set_default(_AP_LOG, json.dumps(runs[:30]))
+    kv.set_default(_AP_LOG, json.dumps(runs[:30]))
 
 
 @frappe.whitelist()
@@ -3231,7 +3232,7 @@ def autopilot_toggle(enabled):
     if resolve_role(frappe.session.user) not in ("dispatcher", "manager"):
         frappe.throw("Only a dispatcher or manager can control the autopilot.", frappe.PermissionError)
     on = str(enabled).lower() in ("1", "true", "yes")
-    frappe.db.set_default(_AP_ENABLED, "1" if on else "0")
+    kv.set_default(_AP_ENABLED, "1" if on else "0")
     _ap_record({"at": str(frappe.utils.now_datetime())[:19], "trigger": "toggle",
                 "note": "enabled" if on else "paused", "by": frappe.session.user})
     return {"enabled": on}
@@ -3955,7 +3956,7 @@ def unclaim_unprinted_labels():
                  AND NOT EXISTS (SELECT 1 FROM `tabLP Scan Event` e
                                  WHERE e.sales_order = so.name
                                    AND e.station IN ('sort', 'manifest'))""")
-        frappe.db.set_default("lp_unclaimed_labels", "1")
+        kv.set_default("lp_unclaimed_labels", "1")
         frappe.db.commit()
     except Exception:
         frappe.log_error(frappe.get_traceback()[:2000],

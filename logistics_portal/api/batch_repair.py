@@ -26,6 +26,7 @@ import json
 
 import frappe
 from frappe.utils import nowdate
+from logistics_portal.api import kv
 
 # A bundle qualifies when: it is a live Outward PL hold, it never touched the
 # stock ledger, and its pick list is finished (all orders fully delivered) or
@@ -364,7 +365,7 @@ def snapshot_batch_holds():
     hist = [h for h in _radar_history() if h.get("date") != nowdate()]
     prev = hist[-1] if hist else None
     hist.append({"date": nowdate(), **now})
-    frappe.db.set_default(_RADAR_KEY, json.dumps(hist[-120:]))
+    kv.set_default(_RADAR_KEY, json.dumps(hist[-120:]))
     frappe.db.commit()
 
     if not prev:

@@ -13,6 +13,7 @@ import json
 
 import frappe
 from frappe.utils import now_datetime
+from logistics_portal.api import kv
 
 _PROG_KEY = "lp_release_progress"
 
@@ -36,7 +37,7 @@ def _progress():
 
 
 def _save_progress(p):
-    frappe.db.set_default(_PROG_KEY, json.dumps(p))
+    kv.set_default(_PROG_KEY, json.dumps(p))
     frappe.db.commit()
 
 

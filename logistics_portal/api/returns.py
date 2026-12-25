@@ -3,6 +3,7 @@ and the RET receiving batches (barcode-scanned Return Shipment docs)."""
 
 import frappe
 
+from logistics_portal.api import kv
 
 # ── One definition of "the parcel is back" ───────────────────────────────────
 #
@@ -1106,7 +1107,7 @@ def ghost_apply():
                     f"original deliveries). {len(rows)} items, "
                     f"{sum(r['ghost'] for r in rows)} units. Draft created by "
                     f"{frappe.session.user} from the RestockZone repair panel.")
-    frappe.defaults.set_global_default("lp_ghost_reco", doc.name)
+    kv.set_default("lp_ghost_reco", doc.name)
     frappe.db.commit()
     return {"ok": True, "reco": doc.name, "existing": False,
             "items": len(rows), "units": sum(r["ghost"] for r in rows)}
