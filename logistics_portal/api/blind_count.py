@@ -32,6 +32,7 @@ Every count is normalised before it is compared, because picking never stops:
 walk of the same line, and the only thing that is ever compared.
 """
 
+import hashlib
 import json
 
 import frappe
@@ -65,8 +66,9 @@ def ensure_doctype():
                 "permissions": [{"role": "System Manager", "read": 1}],
             }).insert(ignore_permissions=True)
             frappe.db.commit()
-            # Two first counts landing together must become one row.
-            frappe.db.add_unique(DT, ["campaign_no", "warehouse"], "lp_blind_shelf")
+        # Two first counts landing together must become one row. Asked on every
+        # migrate: a doctype created by a run that died here would lack it.
+        frappe.db.add_unique(DT, ["campaign_no", "warehouse"], "lp_blind_shelf")
         if frappe.db.exists("DocType", CAMPAIGN_DT) \
                 and not frappe.get_meta(CAMPAIGN_DT).has_field("blind"):
             frappe.get_doc({"doctype": "Custom Field", "dt": CAMPAIGN_DT, "fieldname": "blind",
@@ -174,6 +176,23 @@ def started_shelves():
         (int(doc.campaign_no), FIRST))}
 
 
+def extra_shelves(no, scope):
+    """Shelves outside the frozen scope that somebody counted anyway (stock
+    nobody had recorded). One walk is no result, so they join the campaign:
+    otherwise the second person never sees them and the count just sits there."""
+    keep = set(scope)
+    return sorted(r[0] for r in frappe.db.sql(
+        f"SELECT warehouse FROM `tab{DT}` WHERE campaign_no = %s AND status <> %s",
+        (int(no), FIRST)) if r[0] not in keep)
+
+
+def _canon(warehouse):
+    """The shelf's own spelling. MariaDB matches "b1c - jm"; the campaign's
+    scope, a Python set, does not."""
+    warehouse = (warehouse or "").strip()
+    return frappe.db.get_value("Warehouse", warehouse, "name") or warehouse
+
+
 # ── what the system knew at the moment of a count ─────────────────────────
 
 def _book(warehouse):
@@ -217,6 +236,18 @@ def _moved(warehouse, since):
               AND voucher_type != 'Stock Reconciliation' AND voucher_no NOT IN {_own_sql()}
               AND TIMESTAMP(posting_date, posting_time) > %s
             GROUP BY item_code""", (warehouse, since)) if int(r[1] or 0)}
+
+
+def _salt():
+    return str(frappe.local.conf.get("encryption_key") or frappe.local.site)
+
+
+def _seal(warehouse, item, book, totes):
+    """A stamp of what should be standing on the shelf, sent with the sheet and
+    returned with the count. Equal stamps mean nothing moved while the person
+    was counting; the number itself cannot be read out of it."""
+    n = int(book.get(item, 0)) - int(totes.get(item, 0))
+    return hashlib.sha256(f"{_salt()}|{warehouse}|{item}|{n}".encode()).hexdigest()[:12]
 
 
 # ── the comparison ────────────────────────────────────────────────────────
@@ -386,14 +417,14 @@ def _stage_for(row, user):
 @frappe.whitelist()
 def boot():
     """Is a blind campaign running, and what is left for ME on it."""
-    from logistics_portal.api.campaign import _disabled, _scope_of
+    from logistics_portal.api.campaign import _disabled, _walk_scope
     from logistics_portal.api.cycle_count import _gate, _is_manager, _zone_of
     _gate()
     doc = active()
     if not doc:
         return {"active": False, "canSeeBook": _is_manager()}
     rows = {r.warehouse: r for r in _rows(doc.campaign_no)}
-    scope = _scope_of(doc)
+    scope = _walk_scope(doc)
     off = _disabled(scope)
     scope = [w for w in scope if w not in off]
     walk = {}
@@ -410,8 +441,8 @@ def boot():
     }
 
 
-def _sheet_items(codes):
-    """Identity only. Sorted by SKU: any other order (the old sheet is sorted
+def _sheet_items(codes, warehouse, book, totes):
+    """Identity only, and the seal. Sorted by SKU: any other order (the old sheet is sorted
     by quantity) would whisper the number that was withheld."""
     if not codes:
         return []
@@ -419,7 +450,7 @@ def _sheet_items(codes):
         """SELECT name, custom_sku, item_name, image FROM `tabItem` WHERE name IN %s""",
         (tuple(codes),), as_dict=True)
     out = [{"itemCode": r.name, "sku": r.custom_sku or "", "name": r.item_name or r.name,
-            "image": r.image or ""} for r in rows]
+            "image": r.image or "", "seal": _seal(warehouse, r.name, book, totes)} for r in rows]
     out.sort(key=lambda r: (r["sku"] or r["itemCode"]).lower())
     return out
 
@@ -429,7 +460,7 @@ def open_shelf(warehouse):
     """The sheet: what is on the shelf, never how many."""
     from logistics_portal.api.cycle_count import _valid_bin
     doc = _open_or_throw()
-    warehouse = (warehouse or "").strip()
+    warehouse = _canon(warehouse)
     if not _valid_bin(warehouse):
         frappe.throw(f"{warehouse} is not a countable bin.")
     row = frappe.db.sql(
@@ -439,9 +470,10 @@ def open_shelf(warehouse):
     stage = _stage_for(row, frappe.session.user)
     if stage in ("mine", "done"):
         return {"ok": False, "reason": stage, "warehouse": warehouse}
-    codes = _disputed(_data(row.data)) if stage == THIRD else [*_book(warehouse)]
+    book, totes = _book(warehouse), _totes(warehouse)
+    codes = _disputed(_data(row.data)) if stage == THIRD else [*book]
     return {"ok": True, "warehouse": warehouse, "stage": stage, "no": doc.campaign_no,
-            "rows": _sheet_items(codes)}
+            "rows": _sheet_items(codes, warehouse, book, totes)}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -450,18 +482,19 @@ def submit(warehouse, counts, note=None):
     it matched: that is the one thing the next person must not hear."""
     from logistics_portal.api.cycle_count import _valid_bin
     doc = _open_or_throw()
-    warehouse = (warehouse or "").strip()
+    warehouse = _canon(warehouse)
     if not _valid_bin(warehouse):
         frappe.throw(f"{warehouse} is not a countable bin.")
     if isinstance(counts, str):
         counts = json.loads(counts)
-    got = {}
+    got, seals = {}, {}
     for c in counts or []:
         code = (c.get("item_code") or "").strip()
         q = c.get("qty")
         if not code or q in (None, "") or float(q) != int(float(q)) or not 0 <= int(float(q)) <= 100000:
             frappe.throw("lp:blindBadLine")
         got[code] = int(float(q))
+        seals[code] = c.get("seal") or ""
     if len(got) > 500:
         frappe.throw("Too many lines for one count.")
     if got:
@@ -480,22 +513,32 @@ def submit(warehouse, counts, note=None):
         frappe.db.rollback()
         return {"ok": False, "reason": stage, "warehouse": warehouse}
 
-    book = _book(warehouse)
+    book, totes = _book(warehouse), _totes(warehouse)
     need = _disputed(data) if stage == THIRD else [*book]
     missing = [i for i in need if i not in got]
     if missing:
         # A line the sheet did not have (a put-away landed meanwhile): ask for
         # it, rather than read silence as zero.
         frappe.db.rollback()
-        return {"ok": False, "reason": "missing", "rows": _sheet_items(missing)}
+        return {"ok": False, "reason": "missing",
+                "rows": _sheet_items(missing, warehouse, book, totes)}
     if stage == THIRD:
         got = {i: got[i] for i in need}
+    # Something left or reached the shelf after this person opened it: nobody
+    # can say whether they counted it before or after, so those lines are
+    # counted again. A line they added themselves had nothing on the books.
+    stirred = [i for i in got
+               if (seals[i] or _seal(warehouse, i, {}, {})) != _seal(warehouse, i, book, totes)]
+    if stirred:
+        frappe.db.rollback()
+        return {"ok": False, "reason": "moved",
+                "rows": _sheet_items(stirred, warehouse, book, totes)}
 
     at = str(now_datetime())
     data["passes"].append({
         "by": frappe.session.user, "at": at, "counts": got,
         "book": {i: book[i] for i in book},
-        "tote": _totes(warehouse),
+        "tote": totes,
         "moved": _moved(warehouse, data["passes"][0]["at"]) if data["passes"] else {},
         "note": (note or "").strip()[:200],
     })

@@ -616,6 +616,7 @@ export default {
     needScan: "Rien n'a été scanné sur le manifeste du jour — scannez d'abord les colis à la porte",
   },
   bc: {
+    stirred: "Des pièces ont bougé sur cette étagère pendant votre comptage. Recomptez ces produits.",
     scanItem: "Scanner les produits",
     scanInBox: "Le scan est tombé dans la case quantité. Scannez la pièce à nouveau.",
     pickTitle: "Commencez par une étagère",

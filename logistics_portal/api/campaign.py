@@ -77,6 +77,15 @@ def _scope_of(doc):
         return []
 
 
+def _walk_scope(doc):
+    """The frozen scope, plus what a blind count was started on outside it."""
+    scope = _scope_of(doc)
+    if frappe.utils.cint(doc.get("blind")):
+        from logistics_portal.api import blind_count
+        scope = scope + blind_count.extra_shelves(doc.campaign_no, scope)
+    return scope
+
+
 def active():
     """The open campaign, or None."""
     name = frappe.db.get_value(DT, {"status": "Open"}, "name",
@@ -199,7 +208,7 @@ def open_campaign(started_on=None, blind=1):
 def _build_state(doc):
     """The live picture of one campaign."""
     from logistics_portal.api.cycle_count import _zone_of
-    scope = _scope_of(doc)
+    scope = _walk_scope(doc)
     counts = _counts(doc, scope)
 
     # A bin switched off after the scope froze can never be counted: ERPNext
@@ -335,7 +344,7 @@ def _freeze_report(doc):
     fixed at that moment, which is what a cycle count can honestly claim.
     """
     from logistics_portal.api.cycle_count import _zone_of
-    scope = _scope_of(doc)
+    scope = _walk_scope(doc)
     counts = _counts(doc, scope)
     recos = [c["reco"] for c in counts.values() if c.get("reco")]
     lines, diff_bins, plus, minus, value = [], 0, 0, 0, 0.0
@@ -481,7 +490,7 @@ def in_scope(warehouse):
     doc = active()
     if not doc:
         return {"campaign": None}
-    scope = set(_scope_of(doc))
+    scope = set(_walk_scope(doc))
     wh = (warehouse or "").strip()
     if wh not in scope:
         return {"campaign": doc.campaign_no, "inScope": False}

@@ -155,7 +155,9 @@ function loadDraft() {
   try {
     for (const d of JSON.parse(localStorage.getItem(draftKey()) || "[]")) {
       const r = rows.value.find((x) => x.itemCode === d.itemCode);
-      if (r) r.counted = d.counted;
+      // Its old seal comes back with it: if the shelf changed since, the
+      // server asks for that line again.
+      if (r) { r.counted = d.counted; r.seal = d.seal; }
       else if (d.added) rows.value.push(d);
     }
   } catch { /* an unreadable draft is no draft */ }
@@ -171,7 +173,7 @@ async function refresh() {
 
 function onShelfScan(raw) {
   const code = String(raw || "").trim().toUpperCase().replace(/\s*-\s*JM$/, "");
-  const hit = boot.value.shelves.find((s) => s.short.toUpperCase() === code);
+  const hit = boot.value.shelves.find((s) => s.short.trim().toUpperCase() === code);
   open(hit ? hit.warehouse : `${code} - JM`);
 }
 
@@ -248,11 +250,20 @@ async function send() {
   try {
     const r = await apiPost("blind_count.submit", {
       warehouse: sheet.value.warehouse,
-      counts: rows.value.map((x) => ({ item_code: x.itemCode, qty: x.counted })),
+      counts: rows.value.map((x) => ({ item_code: x.itemCode, qty: x.counted, seal: x.seal || "" })),
     });
     if (!r.ok && r.reason === "missing") {
       for (const x of r.rows) rows.value.unshift({ ...x, counted: "" });
       warn(t("bc.newLines"), "");
+      goTo(r.rows[0].itemCode);
+      return;
+    }
+    if (!r.ok && r.reason === "moved") {
+      for (const x of r.rows) {
+        const row = rows.value.find((y) => y.itemCode === x.itemCode);
+        if (row) { row.counted = ""; row.seal = x.seal; }
+      }
+      warn(t("bc.stirred"), "");
       goTo(r.rows[0].itemCode);
       return;
     }

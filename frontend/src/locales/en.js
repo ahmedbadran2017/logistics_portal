@@ -616,6 +616,7 @@ export default {
     needScan: "Nothing has been scanned onto today's manifest — scan the parcels at the door first",
   },
   bc: {
+    stirred: "Pieces left or reached this shelf while you were counting. Count these products again.",
     scanItem: "Scan the products",
     scanInBox: "That scan landed in the quantity box. Scan the piece again.",
     pickTitle: "Start with a shelf",
