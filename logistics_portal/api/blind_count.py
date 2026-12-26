@@ -597,10 +597,13 @@ def _name_of(users):
 
 
 @frappe.whitelist()
-def differences(no=None):
-    """Every line where the shelf and the system disagree, live. All numbers of
-    a line are brought to the moment of its first count, so they can be read
-    against each other; `raw` keeps what each person actually typed."""
+def differences(no=None, matched=0):
+    """Every line where the shelf and the system disagree, or the two counters
+    do, live. All numbers of a line are brought to the moment of its first
+    count, so they can be read against each other; `raw` keeps what each person
+    actually typed. `agree` is count 1 against count 2, whatever the system
+    says (None before the second). Lines where all three agree are most of a
+    warehouse: they are only counted, and listed when `matched` asks."""
     from logistics_portal.api.cycle_count import _control_gate, _zone_of, big_threshold
     _control_gate()
     if not ready():
@@ -612,6 +615,7 @@ def differences(no=None):
 
     lines, shelves, zones, people = [], [], {}, {}
     plus, minus, pulled, cost = {}, {}, {}, {}
+    matched, pairs = cint(matched), {"same": 0, "diff": 0}
     for r in _rows(no):
         data = _data(r.data)
         ps = data["passes"]
@@ -653,7 +657,10 @@ def differences(no=None):
                 net += delta * float(rates.get(i, 0))
                 if delta:
                     cost[i] = max(cost.get(i, 0.0), float(rates.get(i, 0)))
-            if fin is not None and not delta:
+            agree = _n(ps[0], i) == _n(ps[1], i) if len(ps) > 1 else None
+            if agree is not None:
+                pairs["same" if agree else "diff"] += 1
+            if fin is not None and not delta and agree and not matched:
                 continue
             if fin is None and len(ps) < 2 and not delta:
                 continue
@@ -661,7 +668,7 @@ def differences(no=None):
                      "second" if len(ps) < 2 else "third" if len(ps) < 3 else "dispute")
             lines.append({
                 "id": r.name, "shelf": short, "zone": zone, "item": i, "state": state,
-                "status": status, "system": system - tote,
+                "status": status, "agree": agree, "system": system - tote,
                 "counts": [{"n": _n(p, i) - tote, "raw": int(p["counts"].get(i, 0)),
                             "by": p["by"]} if (k < 2 or i in p["counts"]) else None
                            for k, p in enumerate(ps)],
@@ -695,7 +702,7 @@ def differences(no=None):
     for l in lines:
         it = info.get(l["item"]) or {}
         l["sku"], l["name"], l["image"] = it.get("custom_sku") or "", it.get("item_name") or l["item"], it.get("image") or ""
-        l["kind"] = ("misplaced" if l["state"] == "final" and (both.get(l["item"]) or l["moves"])
+        l["kind"] = ("misplaced" if l["state"] == "final" and l["delta"] and (both.get(l["item"]) or l["moves"])
                      else "missing" if l["delta"] < 0 else "extra" if l["delta"] > 0 else "open")
         for c in l["counts"]:
             if c:
@@ -714,7 +721,7 @@ def differences(no=None):
     return {
         "no": no, "lines": lines, "shelves": shelves, "people": who,
         "zones": sorted(zones.values(), key=lambda z: z["zone"]),
-        "threshold": big_threshold(),
+        "threshold": big_threshold(), "pairs": pairs,
         "totals": {
             "lines": total,
             "accuracy": round(100.0 * sum(z["exact"] for z in zones.values()) / total, 1) if total else None,
