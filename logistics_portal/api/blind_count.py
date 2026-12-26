@@ -575,6 +575,11 @@ def _live(row):
     read instead of trusting the last word written here."""
     if row.status == HELD and row.reco:
         ds = frappe.db.get_value("Stock Reconciliation", row.reco, "docstatus")
+        # A thrown-away draft's number is given to the next count, which can be
+        # another shelf's: that document says nothing about this one.
+        if ds is not None and not frappe.db.exists(
+                "Stock Reconciliation Item", {"parent": row.reco, "warehouse": row.warehouse}):
+            ds = None
         if ds != 0:
             return POSTED, row.reco if ds == 1 else ""
     return row.status, row.reco or ""

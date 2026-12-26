@@ -39,6 +39,48 @@ def _is_manager():
     return resolve_role(frappe.session.user) == "manager"
 
 
+def _portal_names(names, latest=False):
+    """Which of these reconciliations are portal counts, as a set.
+
+    Two witnesses, either is enough: the comment `submit_count` writes, and
+    the session row it files. The comment alone is not safe. Deleting the
+    newest reconciliation gives its number back, the next count takes it, and
+    the background job that clears the deleted document's comments goes by
+    name — so it wiped the NEW count's comment. All 17 drafts hidden this way
+    by 2026-12-26 had a reused number: they were in nobody's queue, a recount
+    did not replace them, and MAT-RECO-2026-23631 held campaign #2 open.
+
+    A session speaks for the document only if it was filed after it: an older
+    one belongs to the deleted count that had the number before.
+
+    `latest`, for open drafts: the session must also be its shelf's last walk.
+    A newer walk is the truth, and a stale draft let back into the queue would
+    pair with today's counts and move real stock.
+
+    Separate reads on purpose: the two tests joined by OR in one query made
+    MariaDB walk every reconciliation (3.2 s on prod against 0.01)."""
+    names = tuple({n for n in names if n})
+    if not names:
+        return set()
+    out = {r[0] for r in frappe.db.sql(
+        """SELECT DISTINCT reference_name FROM `tabComment`
+           WHERE reference_doctype = 'Stock Reconciliation' AND reference_name IN %s
+             AND comment_type = 'Comment' AND content LIKE 'Portal cycle count%%'""", (names,))}
+    rest = tuple(n for n in names if n not in out)
+    if not rest or not frappe.db.exists("DocType", SESSION_DT):
+        return out
+    rows = frappe.db.sql(
+        f"""SELECT s.draft, s.warehouse, s.creation FROM `tab{SESSION_DT}` s
+            JOIN `tabStock Reconciliation` sr ON sr.name = s.draft AND s.creation >= sr.creation
+            WHERE s.draft IN %s""", (rest,))
+    if latest and rows:
+        last = dict(frappe.db.sql(
+            f"""SELECT warehouse, MAX(creation) FROM `tab{SESSION_DT}`
+                WHERE warehouse IN %s GROUP BY warehouse""", (tuple({r[1] for r in rows}),)))
+        rows = [r for r in rows if r[2] >= last[r[1]]]
+    return out | {r[0] for r in rows}
+
+
 def _registry():
     """Every portal draft still open, read from the database.
 
@@ -46,16 +88,12 @@ def _registry():
     and two counters submitting in the same second overwrote each other:
     F6B's count (MAT-RECO-2026-22493, six found items) survived as a draft
     but vanished from the queue, was never posted, and the shelf kept
-    showing the book. A portal draft is any open reconciliation that
-    carries the count's own comment; nothing to keep in sync any more."""
-    rows = frappe.db.sql(
-        """SELECT sr.name FROM `tabStock Reconciliation` sr
-           WHERE sr.docstatus = 0
-             AND EXISTS (SELECT 1 FROM `tabComment` c
-                         WHERE c.reference_doctype = 'Stock Reconciliation' AND c.reference_name = sr.name
-                           AND c.comment_type = 'Comment' AND c.content LIKE 'Portal cycle count%%')
-           ORDER BY sr.creation""")
-    return [r[0] for r in rows]
+    showing the book. A portal draft is any open reconciliation the count's
+    own trail points at; nothing to keep in sync any more."""
+    rows = [r[0] for r in frappe.db.sql(
+        "SELECT name FROM `tabStock Reconciliation` WHERE docstatus = 0 ORDER BY creation")]
+    ours = _portal_names(rows, latest=True)
+    return [n for n in rows if n in ours]
 
 
 def _save_registry(names):
@@ -902,9 +940,9 @@ def big_posts(hours=48):
            FROM `tabStock Reconciliation` sr
            WHERE sr.docstatus = 1 AND ABS(sr.difference_amount) >= %s
              AND sr.modified >= DATE_SUB(NOW(), INTERVAL %s HOUR)
-             AND EXISTS (SELECT 1 FROM `tabComment` c WHERE c.reference_doctype = 'Stock Reconciliation'
-                         AND c.reference_name = sr.name AND c.comment_type = 'Comment' AND c.content LIKE 'Portal cycle count%%')
-           ORDER BY sr.modified DESC LIMIT 20""", (thr, int(hours)), as_dict=True)
+           ORDER BY sr.modified DESC""", (thr, int(hours)), as_dict=True)
+    ours = _portal_names([r.name for r in rows])
+    rows = [r for r in rows if r.name in ours][:20]
     out = []
     for r in rows:
         top = _top_line(r.name) or {}
@@ -1944,10 +1982,10 @@ def ghost_twins(shelves=0):
            FROM `tabStock Reconciliation Item` sri
            JOIN `tabStock Reconciliation` sr ON sr.name = sri.parent AND sr.docstatus = 1
            WHERE sr.creation >= %s AND sri.qty > sri.current_qty
-             AND EXISTS (SELECT 1 FROM `tabComment` c WHERE c.reference_doctype = 'Stock Reconciliation'
-                         AND c.reference_name = sr.name AND c.content LIKE 'Portal cycle count%%')
            GROUP BY sri.item_code, sri.warehouse, sr.name ORDER BY sr.creation""",
         (since,), as_dict=True)
+    ours = _portal_names([f.reco for f in finds])
+    finds = [f for f in finds if f.reco in ours]
     if not finds:
         return {"since": since, "rows": [], "sources": [], "units": 0, "value": 0}
     items = tuple({f.item_code for f in finds})
@@ -2110,12 +2148,12 @@ def _double_rows(days=30):
            LEFT JOIN `tabItem` it ON it.name = sri.item_code
            LEFT JOIN `tabBin` b ON b.item_code = sri.item_code AND b.warehouse = sri.warehouse
            WHERE sr.creation >= %s AND sri.qty > 0
-             AND EXISTS (SELECT 1 FROM `tabComment` c WHERE c.reference_doctype = 'Stock Reconciliation'
-                         AND c.reference_name = sr.name AND c.content LIKE 'Portal cycle count%%')
              AND NOT EXISTS (SELECT 1 FROM `tabComment` c2 WHERE c2.reference_doctype = 'Stock Reconciliation'
                              AND c2.reference_name = sr.name AND c2.content LIKE %s)
            ORDER BY sr.creation""",
         (since, _DOUBLE_MARK + "%"), as_dict=True)
+    ours = _portal_names([r.reco for r in raw])
+    raw = [r for r in raw if r.reco in ours]
     # A batch reconciliation posts a PAIR of ledger rows (the batches out,
     # the counted ones in). The shelf's truth is the last of them.
     last = {}
@@ -2369,7 +2407,7 @@ def _evidence(days, source="all"):
             out[wh] = {"at": at, "by": user, "src": src, "lines": lines,
                        "diffs": diffs}
 
-    claimed = set()
+    claimed = {}      # reconciliation -> when its latest session was filed
     if frappe.db.exists("DocType", SESSION_DT) and source != "desk":
         # Guarded: the reconciliation half of the picture is worth showing on
         # its own, so a schema this read cannot satisfy costs the page its
@@ -2388,7 +2426,7 @@ def _evidence(days, source="all"):
             sessions = []
         for r in sessions:
             if r.draft:
-                claimed.add(r.draft)
+                claimed[r.draft] = max(r.creation, claimed.get(r.draft) or r.creation)
             credit(r.counter or "?", r.warehouse, int(r.line_count or 0),
                    int(r.diff_lines or 0), int(r.units or 0),
                    str(r.creation)[:16], "session")
@@ -2415,8 +2453,12 @@ def _evidence(days, source="all"):
     # Which of those came from the portal. `submit_count` comments the draft
     # as it files it and that comment outlives approval, so it is the only
     # thing that can tell a portal count from a Desk one after the fact.
+    # A session older than the document is about a deleted count that had the
+    # same number before (see _portal_names).
+    reco_rows = [r for r in reco_rows
+                 if r.name not in claimed or claimed[r.name] < r.creation]
     portal = set()
-    rnames = list({r.name for r in reco_rows if r.name not in claimed})
+    rnames = list({r.name for r in reco_rows})
     if rnames:
         ph = ", ".join(["%s"] * len(rnames))
         portal = {x[0] for x in frappe.db.sql(
@@ -2426,8 +2468,6 @@ def _evidence(days, source="all"):
                   AND content LIKE 'Portal cycle count%%'""", tuple(rnames))}
 
     for r in reco_rows:
-        if r.name in claimed:
-            continue
         src = "portal" if r.name in portal else "desk"
         if source == "portal" and src != "portal":
             continue

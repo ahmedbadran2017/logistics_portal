@@ -124,8 +124,11 @@ def _counts_in(scope, since):
                     f"""SELECT warehouse, counter, draft, creation
                         FROM `tab{SESSION_DT}` WHERE creation >= %s""",
                     (since,), as_dict=True):
-                pending = bool(r.draft) and frappe.db.get_value(
-                    "Stock Reconciliation", r.draft, "docstatus") == 0
+                # A draft newer than its session is another count that was
+                # given a deleted one's number: C2C. waited on A7C's draft.
+                d = r.draft and frappe.db.get_value(
+                    "Stock Reconciliation", r.draft, ["docstatus", "creation"], as_dict=True)
+                pending = bool(d) and d.docstatus == 0 and d.creation <= r.creation
                 put(r.warehouse, str(r.creation)[:16], r.counter or "?",
                     r.draft, pending)
         except Exception:
