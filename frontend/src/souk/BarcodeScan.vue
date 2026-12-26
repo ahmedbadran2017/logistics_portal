@@ -44,6 +44,7 @@
 import { ref, watch, nextTick, onBeforeUnmount } from "vue";
 import Icon from "@/components/ui/Icon.vue";
 import { useI18n } from "@/composables/useI18n";
+import { makeReader } from "@/lib/barcodeReader";
 
 // qr: read a QR code instead (the shop's Telegram link on the market round);
 // the result is the raw text, a link included.
@@ -85,26 +86,6 @@ function typed() {
   if (c.length >= 6) done(c);
 }
 
-// The native detector only when it really reads our formats; else zxing.
-let zx = null;
-async function detectorClass() {
-  const BD = window.BarcodeDetector;
-  if (BD) {
-    try {
-      const have = await BD.getSupportedFormats();
-      if (want().some((f) => have.includes(f))) return { BD, have };
-    } catch (_) { /* fall through to zxing */ }
-  }
-  if (!zx) {
-    const m = await import("barcode-detector/ponyfill");
-    m.setZXingModuleOverrides({
-      locateFile: (path, prefix) => (path.endsWith(".wasm") ? "/assets/logistics_portal/zxing_reader.wasm" : prefix + path),
-    });
-    zx = m.BarcodeDetector;
-  }
-  return { BD: zx, have: want() };
-}
-
 async function start() {
   digits.value = "";
   problem.value = "";
@@ -114,16 +95,8 @@ async function start() {
     inputEl.value && inputEl.value.focus();
     return;
   }
-  let BD, formats;
-  try {
-    const d = await detectorClass();
-    BD = d.BD;
-    formats = want().filter((f) => d.have.includes(f));
-  } catch (_) {
-    problem.value = "unsupported";
-    return;
-  }
-  if (!formats.length) { problem.value = "unsupported"; return; }
+  const reader = await makeReader(want());
+  if (!reader) { problem.value = "unsupported"; return; }
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
@@ -139,12 +112,11 @@ async function start() {
   if (!v) { stop(); return; }
   v.srcObject = stream;
   try { await v.play(); } catch (_) { /* autoplay muted plays anyway */ }
-  const det = new BD({ formats });
   timer = setInterval(async () => {
     if (busy || !v.videoWidth) return;
     busy = true;
     try {
-      const found = await det.detect(v);
+      const found = await reader.detect(v);
       const c = found && found[0] && clean(found[0].rawValue);
       if (c && c.length >= 6) done(c);
     } catch (_) { /* a frame it could not read */ } finally {

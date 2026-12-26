@@ -3997,4 +3997,20 @@ export default {
     h_no_order: "La commande de la feuille n'existe pas — corrigez la ligne.",
     h_unknown_sku: "Aucun article avec ce SKU.",
   },
+  // The camera in the scan field (ScanInput / ScanCamera).
+  scn: {
+    camera: "Scanner avec la caméra",
+    type: "Saisir le code",
+    ok: "OK",
+    close: "Fermer la caméra",
+    torch: "Lampe",
+    opening: "Ouverture de la caméra…",
+    idle: "Caméra en pause. Touchez pour continuer.",
+    again: "Déjà scanné. Éloignez-le puis revenez pour le recompter.",
+    typePh: "Saisir le code",
+    denied: "La caméra est bloquée pour ce site. Autorisez-la dans les réglages du navigateur, puis touchez ici.",
+    busy: "Une autre application utilise la caméra. Fermez-la, puis touchez ici.",
+    none: "Impossible d'ouvrir une caméra. Touchez pour réessayer, ou saisissez le code.",
+    reader: "Le lecteur ne s'est pas chargé. Vérifiez la connexion, puis touchez ici.",
+  },
 };

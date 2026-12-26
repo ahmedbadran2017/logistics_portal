@@ -4004,4 +4004,20 @@ export default {
     h_no_order: "The order on the sheet does not exist — fix the sheet line.",
     h_unknown_sku: "No item has this SKU.",
   },
+  // The camera in the scan field (ScanInput / ScanCamera).
+  scn: {
+    camera: "Scan with the camera",
+    type: "Type the code",
+    ok: "OK",
+    close: "Close the camera",
+    torch: "Light",
+    opening: "Opening the camera…",
+    idle: "Camera resting. Tap to continue.",
+    again: "Already scanned. Move it away, then back, to count it again.",
+    typePh: "Type the code",
+    denied: "The camera is blocked for this site. Allow it in the browser settings, then tap here.",
+    busy: "Another app is using the camera. Close it, then tap here.",
+    none: "No camera could be opened. Tap to try again, or type the code.",
+    reader: "The reader did not load. Check the connection, then tap here.",
+  },
 };

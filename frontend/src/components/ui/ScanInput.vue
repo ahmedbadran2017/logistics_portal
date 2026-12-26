@@ -5,31 +5,43 @@
       :class="stateBorder"
       :style="flashStyle"
     >
-      <Icon name="scan-barcode" :size="26" class="absolute inset-inline-start-4 top-1/2 -translate-y-1/2 text-content-3" style="inset-inline-start:1rem" />
-      <input
-        ref="field"
-        v-model="value"
-        :placeholder="placeholder"
-        :inputmode="softKeyboard ? 'text' : 'none'"
-        class="w-full bg-transparent py-5 ps-14 pe-4 text-lg font-semibold text-content
-               placeholder:text-content-4 focus:outline-none"
-        autocomplete="off"
-        autocapitalize="off"
-        spellcheck="false"
-        @keydown="onKeydown"
-        @input="onInput"
-        @compositionend="onInput"
-      />
-      <button
-        type="button"
-        class="absolute top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-content-3 hover:text-content"
-        style="inset-inline-end:.6rem"
-        :title="softKeyboard ? 'Scanner mode' : 'Keyboard'"
-        tabindex="-1"
-        @click.prevent="softKeyboard = !softKeyboard; refocus()"
-      >
-        <Icon name="edit" :size="15" />
-      </button>
+      <ScanCamera v-if="camera" :tone="state === 'success' ? 'success' : state === 'idle' ? 'idle' : 'error'" :typing="softKeyboard"
+                  @code="fire" @close="setCamera(false)" @type="toggleKeyboard" @live="unlockSound" />
+      <!-- With the camera on, the field stays in the page, unseen and focused:
+           a PDA trigger or a Bluetooth scanner still lands in it. -->
+      <div class="relative" :class="{ 'scan-ghost': camera && !softKeyboard }">
+        <Icon name="scan-barcode" :size="26" class="absolute top-1/2 -translate-y-1/2 text-content-3" style="inset-inline-start:.8rem" />
+        <input
+          ref="field"
+          v-model="value"
+          :placeholder="softKeyboard ? t('scn.typePh') : placeholder"
+          :inputmode="softKeyboard ? 'text' : 'none'"
+          class="w-full bg-transparent py-5 ps-[3.1rem] text-lg font-semibold text-content
+                 placeholder:text-content-4 placeholder:text-[15px] text-ellipsis focus:outline-none"
+          :style="{ paddingInlineEnd: endPad }"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          enterkeyhint="done"
+          @keydown="onKeydown"
+          @input="onInput"
+          @compositionend="onInput"
+        />
+        <div class="absolute top-1/2 -translate-y-1/2 flex items-center" style="inset-inline-end:.4rem">
+          <button v-if="softKeyboard" type="button" tabindex="-1"
+                  class="h-11 px-4 rounded-lg text-[14px] font-bold text-white bg-[var(--accent-600)]"
+                  @click.prevent="submit">{{ t('scn.ok') }}</button>
+          <button v-if="!camera" type="button" tabindex="-1"
+                  class="w-10 h-11 rounded-lg flex items-center justify-center text-content-3 hover:text-content"
+                  :aria-label="t('scn.type')" :title="t('scn.type')" :aria-pressed="softKeyboard"
+                  @click.prevent="toggleKeyboard"><Icon name="keyboard" :size="19" /></button>
+          <button v-if="canCamera && !camera" type="button" tabindex="-1"
+                  class="w-11 h-11 rounded-lg flex items-center justify-center text-[var(--accent-700)] bg-[var(--accent-50)]"
+                  :aria-label="t('scn.camera')" :title="t('scn.camera')"
+                  @click.prevent="setCamera(true)"><Icon name="camera" :size="21" /></button>
+        </div>
+      </div>
     </div>
     <div class="mt-2 min-h-[20px] text-sm font-medium flex items-center gap-1.5" :style="{ color: feedbackHex }">
       <Icon v-if="feedback" :name="feedbackIcon" :size="16" />
@@ -56,20 +68,56 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 import Icon from "./Icon.vue";
+import ScanCamera from "./ScanCamera.vue";
+import { useI18n } from "@/composables/useI18n";
+import { hasCamera } from "@/lib/camera";
 
 const props = defineProps({
   placeholder: { type: String, default: "Scan SKU / parcel" },
   autofocus: { type: Boolean, default: true },
 });
 const emit = defineEmits(["scan"]);
+const { t } = useI18n();
 
 const field = ref(null);
 const value = ref("");
 const state = ref("idle"); // idle | success | error | duplicate
 const feedback = ref("");
 // PDA default: hardware wedge types the code, so suppress the soft keyboard
-// (inputmode="none"); the pencil button re-enables it for manual entry.
+// (inputmode="none"); the keyboard button re-enables it for manual entry.
 const softKeyboard = ref(false);
+
+// ── The camera, for whoever works from a phone (2026-12-26) ──────────────
+// Offered on any touch device; the phone that opened it once finds it open on
+// every scan screen after that, until it is closed.
+const CAM_KEY = "lp.scan.camera";
+const canCamera = ref(false);
+const camera = ref(false);
+try {
+  canCamera.value = hasCamera() && window.matchMedia("(any-pointer: coarse)").matches;
+  camera.value = canCamera.value && localStorage.getItem(CAM_KEY) === "1";
+} catch (_) { /* no storage: the button still works */ }
+const endPad = computed(() =>
+  `${(softKeyboard.value ? 4.5 : 0) + (camera.value ? 0 : 2.5) + (canCamera.value && !camera.value ? 2.75 : 0) + 0.6}rem`);
+
+function setCamera(on) {
+  camera.value = on;
+  softKeyboard.value = false;
+  try { localStorage.setItem(CAM_KEY, on ? "1" : "0"); } catch (_) { /* this screen only */ }
+  unlockSound();
+  refocus();
+}
+function toggleKeyboard() {
+  softKeyboard.value = !softKeyboard.value;
+  clearTimeout(settleTimer);
+  const el = field.value;
+  if (!el) return;
+  // Phones pick the keyboard when a field takes focus, and an iPhone opens it
+  // only inside the tap itself: set it now, and focus afresh, not next frame.
+  el.setAttribute("inputmode", softKeyboard.value ? "text" : "none");
+  el.blur();
+  el.focus({ preventScroll: true });
+}
 
 // Scanner diagnostics: open any scanning screen with ?scandebug=1 and every
 // raw event the device produces is listed under the field. On a PDA there is
@@ -124,7 +172,9 @@ const flashStyle = computed(() => {
 const feedbackHex = computed(() =>
   state.value === "success" ? "#10b981" : state.value === "idle" ? "#64748b" : "#ef4444"
 );
-const feedbackIcon = computed(() => (state.value === "success" ? "check" : "x"));
+// The line outlives the flash: a good scan must not end up under an ✕.
+const lastGood = ref(true);
+const feedbackIcon = computed(() => (lastGood.value ? "check" : "x"));
 
 // ── Wedge input, without assuming key events ─────────────────────────────
 // The Zebra PDAs deliver a scan through DataWedge's Keystroke output, and its
@@ -154,11 +204,19 @@ let settleTimer = null;
 // nothing auto-fires. The settle fallback is only for input that arrived with
 // no usable key events — i.e. the PDA path.
 let sawRealKeys = false;
+// A phone's keyboard also arrives with no usable key events, so the settle
+// timer sent the first letters as a code. With the keyboard open only a burst
+// no thumb can type (a trigger pulled on a PDA, a paste) submits itself; the
+// rest waits for the button or Enter.
+let firstAt = 0, lastAt = 0;
+const isBurst = (code) => code.length >= 4 && lastAt - firstAt <= code.length * 20;
 
 function armSettle() {
   clearTimeout(settleTimer);
   settleTimer = setTimeout(() => {
-    if (!sawRealKeys) submit();
+    if (sawRealKeys) return;
+    if (softKeyboard.value && !isBurst(field.value ? field.value.value : value.value)) return;
+    submit();
   }, SETTLE_MS);
 }
 
@@ -181,9 +239,12 @@ function onInput(e) {
   // true forever, and every PDA scan after that silently stops auto-firing.
   if (el && !el.value) {
     sawRealKeys = false;
+    firstAt = 0;
     clearTimeout(settleTimer);
     return;
   }
+  lastAt = performance.now();
+  if (!firstAt) firstAt = lastAt;
   // A wedge may send the terminator as a CR/LF character instead of a key.
   if (el && /[\r\n]/.test(el.value)) { submit(); return; }
   if (e.inputType === "insertLineBreak") { submit(); return; }
@@ -199,16 +260,22 @@ function submit() {
   const raw = el ? el.value : value.value;
   const code = String(raw || "").replace(/[\r\n\t]+/g, "").trim();
   sawRealKeys = false;
+  firstAt = 0;
   if (!code) return;
-  emit("scan", code);
+  fire(code);
   value.value = "";
   if (el) el.value = "";
   refocus();
 }
 
+function fire(code) {
+  emit("scan", code);
+}
+
 /** Parent calls these via template ref to drive multi-sensory feedback. */
 function showSuccess(msg) {
   state.value = "success";
+  lastGood.value = true;
   feedback.value = msg;
   beep(880);
   vibrate(30);
@@ -216,19 +283,37 @@ function showSuccess(msg) {
 }
 function showError(msg) {
   state.value = "error";
+  lastGood.value = false;
   feedback.value = msg;
   beep(220);
   vibrate([40, 40, 40]);
   setTimeout(() => (state.value = "idle"), 900);
 }
+// An iPhone puts its form bar over the page for any focused field, even one
+// that asks for no keyboard. It has no wedge that needs the focus either: a
+// Bluetooth scanner there sends key events, which captureKeys picks up.
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent)
+  || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 function refocus() {
-  requestAnimationFrame(() => field.value && field.value.focus());
+  if (camera.value && IOS && !softKeyboard.value) return;
+  requestAnimationFrame(() => field.value && field.value.focus(camera.value ? { preventScroll: true } : undefined));
+}
+// One audio context for the app, not one per beep: phones cap how many a page
+// may open and an iPhone starts each one muted, so the sound died after a few
+// scans. The tap that opens the camera is what unlocks it.
+function unlockSound() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    const ctx = (window.__lpBeep = window.__lpBeep || new AC());
+    if (ctx.state !== "running") ctx.resume();
+    return ctx;
+  } catch (_) { return null; }
 }
 function beep(freq) {
   try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    const ctx = new AC();
+    const ctx = unlockSound();
+    if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.frequency.value = freq;
@@ -266,3 +351,8 @@ onBeforeUnmount(() => {
 });
 defineExpose({ showSuccess, showError, refocus });
 </script>
+
+<style scoped>
+/* Present for a wedge to type into, out of sight and out of the way. */
+.scan-ghost { position: absolute; inset: 0; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+</style>
