@@ -102,11 +102,12 @@
     </div>
 
     <!-- the walk -->
-    <div v-else class="flex-1 px-3 py-3 space-y-2 pb-32">
-      <div v-for="b in walk.bins" :key="b.warehouse"
+    <div v-else class="flex-1 px-3 py-3 space-y-2" :class="showMust && mustLeft.length ? 'pb-72' : 'pb-32'">
+      <div v-for="b in walk.bins" :key="b.warehouse" :data-bin="b.warehouse"
            class="bg-white rounded-2xl ring-1 p-3 flex items-center gap-3 transition-all"
            :class="b.mine === 'seen' ? 'ring-emerald-300 bg-emerald-50/50'
-             : b.mine === 'missing' ? 'ring-stone-300 bg-stone-100/70 opacity-70' : 'ring-stone-200/70'">
+             : b.mine === 'missing' ? 'ring-stone-300 bg-stone-100/70 opacity-70'
+             : showMust && b.inUse ? 'ring-rose-300' : 'ring-stone-200/70'">
         <span v-if="b.mine === 'seen'" class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-[13px] font-bold tabular-nums flex-shrink-0">{{ b.pos }}</span>
         <span v-else class="w-9 h-9 rounded-xl bg-stone-100 text-stone-400 flex items-center justify-center flex-shrink-0"><Icon name="package" :size="16" /></span>
         <div class="min-w-0 flex-1">
@@ -147,7 +148,17 @@
     </div>
 
     <!-- finish dock -->
-    <div v-if="walk" class="fixed inset-x-0 bottom-0 z-20 bg-white border-t border-stone-200 px-4 py-3 flex items-center gap-3">
+    <div v-if="walk" class="fixed inset-x-0 bottom-0 z-20 bg-white border-t border-stone-200">
+      <!-- shelves in use that nobody marked: each one needs its own answer -->
+      <div v-if="showMust && mustLeft.length" class="px-4 pt-3" role="alert">
+        <p class="text-[12.5px] font-bold text-rose-700 leading-snug">{{ t('zs.mustMark').replace('{n}', String(mustLeft.length)) }}</p>
+        <div class="mt-2 flex flex-wrap gap-1.5 max-h-[104px] overflow-y-auto">
+          <button v-for="b in mustLeft" :key="b.warehouse"
+                  class="h-11 px-3 rounded-xl text-[13px] font-mono font-bold bg-rose-50 text-rose-700 ring-1 ring-rose-200"
+                  @click="goTo(b)">{{ ltr(b.short) }}</button>
+        </div>
+      </div>
+    <div class="px-4 py-3 flex items-center gap-3">
       <span class="text-[12px] text-stone-500">
         <b class="text-emerald-700 tabular-nums">{{ seenN }}</b> {{ t('zs.here') }} ·
         <b class="text-stone-700 tabular-nums">{{ missingN }}</b> {{ t('zs.notHere') }}
@@ -157,6 +168,7 @@
               :disabled="doneN === 0 || busy" @click="onFinish">
         {{ busy ? '…' : armed ? t('zs.finishSure') : t('zs.finish') }}
       </button>
+    </div>
     </div>
 
     <!-- apply dock -->
@@ -198,6 +210,14 @@ let disarm = null;
 const seenN = computed(() => (walk.value?.bins || []).filter((b) => b.mine === "seen").length);
 const missingN = computed(() => (walk.value?.bins || []).filter((b) => b.mine === "missing").length);
 const doneN = computed(() => seenN.value + missingN.value);
+// Holding stock or used this month, and still without an answer.
+const mustLeft = computed(() => (walk.value?.bins || []).filter((b) => b.inUse && !b.mine && !b.disabled));
+const showMust = ref(false);
+
+function goTo(b) {
+  const el = [...document.querySelectorAll("[data-bin]")].find((x) => x.dataset.bin === b.warehouse);
+  el?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
 
 async function load() {
   loading.value = true;
@@ -218,6 +238,7 @@ async function start(z) {
       return;
     }
     walk.value = r;
+    showMust.value = false;
     window.scrollTo(0, 0);
   } catch (e) { warn(t("mv.loadFail"), String(e.message || e)); }
 }
@@ -300,7 +321,9 @@ async function addFound() {
 }
 
 async function onFinish() {
-  // A pass answers for every shelf: the ones not marked are asked about once.
+  // A pass answers for every shelf. One in use is never "the rest": it is
+  // listed and marked by hand. The empty, idle ones are asked about once.
+  if (mustLeft.value.length) { armed.value = false; showMust.value = true; return; }
   const left = walk.value.bins.filter((b) => !b.mine && !b.disabled).length;
   if (left) {
     if (!window.confirm(t("zs.finishLeft").replace("{n}", String(left)))) return;

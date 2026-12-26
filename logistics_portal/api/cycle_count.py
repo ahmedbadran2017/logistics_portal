@@ -439,9 +439,15 @@ def _batch_bundle(item_code, warehouse, counted, company):
         # ("Qty is mandatory for the batch"). Seen on J10A, 2026-09-14. The
         # path the Desk itself takes for a new batch is the old fields: mint
         # the Batch, put it on the line, and let the submit build the bundle.
-        from erpnext.stock.doctype.batch.batch import make_batch
-        batch = make_batch(frappe._dict({"item": item_code, "reference_doctype": "Stock Reconciliation"}))
-        return {"batch_no": batch}
+        #
+        # ERPNext's make_batch() does the same insert but as the person counting,
+        # and only an Item Manager may create a Batch: four agreed shelves were
+        # held on 2026-12-26 because the last counter was a plain Stock User.
+        batch = frappe.get_doc({"doctype": "Batch", "item": item_code,
+                                "reference_doctype": "Stock Reconciliation"})
+        batch.flags.ignore_permissions = True
+        batch.insert(ignore_permissions=True)
+        return {"batch_no": batch.name}
 
     bundle = frappe.get_doc({
         "doctype": "Serial and Batch Bundle",

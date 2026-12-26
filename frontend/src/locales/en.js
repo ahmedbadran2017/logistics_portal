@@ -497,7 +497,8 @@ export default {
     missingFail: "Could not report it",
   },
   zs: {
-    finishLeft: "{n} shelves are not marked. If you walked the whole zone and they are really not there, press OK. If you have not reached them yet, cancel and carry on.",
+    finishLeft: "{n} empty, unused shelves are not marked. If you walked the whole zone and they are really not there, press OK. If you have not reached them yet, cancel and carry on.",
+    mustMark: "{n} shelves hold stock or were used this month, and you have not marked them. Go to each one and mark it here or not here.",
     twin: "Has a second name: {name} ({zone}). If there is one shelf on the floor, mark only the name written on it as here.",
     applied: "applied",
     rvTitle: "Zone review",

@@ -30,7 +30,7 @@ passes agree it is not there, and never while it holds stock.
 import json
 
 import frappe
-from frappe.utils import now_datetime
+from frappe.utils import add_days, now_datetime, nowdate
 
 SURVEY_DT = "LP Zone Survey"
 _CO = "Justyol Morocco"
@@ -40,6 +40,9 @@ SEEN, MISSING, NEW = "seen", "missing", "new"
 # Groups that are places on paper, not racks somebody can walk past. Marking a
 # container "not here" would close the warehouse it is travelling in.
 _NOT_WALKED = ("In Transit - JM", "Istanbul Warehouse - JM", "All Warehouses - JM")
+
+# A shelf stock moved on or off this recently is being used by somebody.
+_USED_DAYS = 30
 
 
 def _gate():
@@ -117,6 +120,21 @@ def _held(warehouse):
     return float(frappe.db.sql(
         "SELECT COALESCE(SUM(ABS(actual_qty)), 0) FROM `tabBin` WHERE warehouse = %s",
         (warehouse,))[0][0] or 0)
+
+
+def _in_use(warehouses):
+    """The shelves among these that hold stock or moved some lately. Nobody may
+    call one of them "not there" without looking at it and saying so."""
+    names = tuple(set(warehouses))
+    if not names:
+        return set()
+    return {r[0] for r in frappe.db.sql(
+        """SELECT DISTINCT warehouse FROM `tabBin`
+           WHERE warehouse IN %(w)s AND actual_qty <> 0
+           UNION
+           SELECT DISTINCT warehouse FROM `tabStock Ledger Entry`
+           WHERE warehouse IN %(w)s AND posting_date >= %(since)s AND is_cancelled = 0""",
+        {"w": names, "since": add_days(nowdate(), -_USED_DAYS)})}
 
 
 def _passes(zone):
@@ -228,10 +246,12 @@ def open_zone(zone):
            WHERE company = %s AND is_group = 0 AND COALESCE(disabled, 0) = 0
              AND name IN %s""",
         (_CO, tuple(_twin(b["name"]) for b in bins) or ("",)))}
+    used = _in_use([b["name"] for b in bins if not b["disabled"]])
     return {
         "ok": True, "survey": name, "zone": zone, "pass": len(done) + 1,
         "bins": [{"warehouse": b["name"], "short": b["name"].replace(" - JM", ""),
                   "book": int(float(b["qty"] or 0)), "disabled": int(b["disabled"] or 0),
+                  "inUse": b["name"] in used,
                   "twin": _twin(b["name"]).replace(" - JM", "") if _twin(b["name"]) in twins else "",
                   "twinZone": twins.get(_twin(b["name"]), "").replace(" - JM", ""),
                   "mine": mine.get(b["name"], {}).get("v", ""),
@@ -292,7 +312,11 @@ def finish(zone, rest_missing=0):
     A pass is a verdict on EVERY shelf. Shelves nobody marked used to slip
     through as if both walks had agreed about them, so a zone of 113 could be
     "confirmed" on three taps. The walker now either marks them or says, once
-    and out loud, that the rest are not there."""
+    and out loud, that the rest are not there.
+
+    That one answer covers only shelves that are empty and idle. On 2026-12-26
+    two people each marked one shelf of FAST ZONE and called the other 112 "not
+    there", 79 of them holding stock. A shelf in use needs its own tap."""
     _gate()
     zone = (zone or "").strip()
     name = _my_open(zone)
@@ -301,7 +325,7 @@ def finish(zone, rest_missing=0):
     doc = frappe.get_doc(SURVEY_DT, name)
     v = _locked(name)
     left = [b["name"] for b in _zone_bins(zone) if not b["disabled"] and b["name"] not in v]
-    if left and not frappe.utils.cint(rest_missing):
+    if left and (not frappe.utils.cint(rest_missing) or _in_use(left)):
         frappe.throw("lp:surveyUnfinished")
     for w in left:
         v[w] = {"v": MISSING, "pos": None, "rest": 1}
@@ -362,8 +386,12 @@ def _compare(zone):
     held = {r[0]: float(r[1] or 0) for r in frappe.db.sql(
         """SELECT warehouse, SUM(ABS(actual_qty)) FROM `tabBin`
            WHERE warehouse IN %s GROUP BY warehouse""", (tuple(set(a) | set(b)) or ("",),))}
+    # "The rest are not there" is no verdict on a shelf in use, whenever it was
+    # said: passes closed before finish() refused it are read the same way.
+    used = _in_use([k for v in (a, b) for k, x in v.items() if x.get("rest")])
     for key in sorted(set(a) | set(b)):
-        va, vb = (a.get(key) or {}).get("v", ""), (b.get(key) or {}).get("v", "")
+        va, vb = ("" if key in used and (v.get(key) or {}).get("rest")
+                  else (v.get(key) or {}).get("v", "") for v in (a, b))
         final = (a.get(key) or {}).get("final", "")
         row = {"warehouse": key, "short": key.replace(" - JM", ""),
                "a": va, "b": vb, "verdict": final or va,

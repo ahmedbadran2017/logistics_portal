@@ -497,7 +497,8 @@ export default {
     missingFail: "Signalement impossible",
   },
   zs: {
-    finishLeft: "{n} étagères ne sont pas marquées. Si vous avez parcouru toute la zone et qu'elles n'existent pas, validez. Sinon, annulez et continuez.",
+    finishLeft: "{n} étagères vides et inutilisées ne sont pas marquées. Si vous avez parcouru toute la zone et qu'elles n'existent pas, validez. Sinon, annulez et continuez.",
+    mustMark: "{n} étagères ont du stock ou ont servi ce mois-ci, et ne sont pas marquées. Allez voir chacune et marquez-la présente ou absente.",
     twin: "A un deuxième nom : {name} ({zone}). S'il n'y a qu'une étagère sur place, marquez présente seulement le nom écrit dessus.",
     applied: "appliquée",
     rvTitle: "Revue de la zone",
