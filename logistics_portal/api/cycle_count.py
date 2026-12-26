@@ -400,6 +400,22 @@ def _plan_batches(avail, counted):
     return [(b, q) for b, q in plan]
 
 
+def _new_batch(item_code, **fields):
+    """Mint a batch for units a count found.
+
+    ERPNext's make_batch() does the same insert, and refused agreed shelves
+    twice on 2026-12-26: only an Item Manager may create a Batch, and the last
+    counter was a Stock User; and Batch.item_name holds 140 characters while
+    some of our names are longer. The name is fetched over whatever we set
+    unless the link check is skipped, so the two fetched fields are filled here.
+    The item itself was just read by the caller."""
+    name, uom = frappe.db.get_value("Item", item_code, ["item_name", "stock_uom"])
+    batch = frappe.get_doc({"doctype": "Batch", "item": item_code,
+                            "item_name": (name or "")[:140], "stock_uom": uom, **fields})
+    batch.insert(ignore_permissions=True, ignore_links=True)
+    return batch.name
+
+
 def _batch_bundle(item_code, warehouse, counted, company):
     """How a counted line names its batches: {"bundle": name} — a draft Serial
     and Batch Bundle over the batches the shelf already holds — or
@@ -428,26 +444,15 @@ def _batch_bundle(item_code, warehouse, counted, company):
             while frappe.db.exists("Batch", bid):
                 n += 1
                 bid = f"{base}-{n}"
-            batch = frappe.get_doc({"doctype": "Batch", "item": item_code, "batch_id": bid,
-                                    "description": "Found by cycle count; batch unknown"})
-            batch.flags.ignore_permissions = True
-            batch.insert(ignore_permissions=True)
-            return {"batch_no": batch.name}
+            return {"batch_no": _new_batch(item_code, batch_id=bid,
+                                           description="Found by cycle count; batch unknown")}
         # A bundle naming a batch that has NO stock yet cannot ride a draft
         # reconciliation: on validate ERPNext duplicates it as an Outward
         # package sized by the batch's current quantity — zero — and refuses
         # ("Qty is mandatory for the batch"). Seen on J10A, 2026-09-14. The
         # path the Desk itself takes for a new batch is the old fields: mint
         # the Batch, put it on the line, and let the submit build the bundle.
-        #
-        # ERPNext's make_batch() does the same insert but as the person counting,
-        # and only an Item Manager may create a Batch: four agreed shelves were
-        # held on 2026-12-26 because the last counter was a plain Stock User.
-        batch = frappe.get_doc({"doctype": "Batch", "item": item_code,
-                                "reference_doctype": "Stock Reconciliation"})
-        batch.flags.ignore_permissions = True
-        batch.insert(ignore_permissions=True)
-        return {"batch_no": batch.name}
+        return {"batch_no": _new_batch(item_code, reference_doctype="Stock Reconciliation")}
 
     bundle = frappe.get_doc({
         "doctype": "Serial and Batch Bundle",
