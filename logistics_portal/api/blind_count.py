@@ -596,14 +596,56 @@ def _name_of(users):
     return {u: names.get(u) or u.split("@")[0] for u in users}
 
 
+def _stuck(row):
+    """Left in the middle of posting (a restart): nothing will move it on."""
+    return (row.status == POSTING
+            and frappe.utils.time_diff_in_seconds(now_datetime(), row.modified) > 600)
+
+
+def _stake(data):
+    """MAD the manager's decision is about: the larger side of a difference,
+    plus how far apart the counts are on the lines nobody has settled."""
+    open_ = sum((max(v) - min(v)) * float((data.get("rate") or {}).get(i, 0))
+                for i in _undecided(data)
+                for v in [[_n(p, i) for k, p in enumerate(data["passes"])
+                           if k < 2 or i in p["counts"]]])
+    return round(max(_value(data)) + open_) if len(data["passes"]) > 1 else 0
+
+
+def _board(no, walked):
+    """Every shelf of the campaign in walking order, whatever state it is in.
+
+    todo → one (waits for the second person) → same | diff, and `need` while
+    it waits for the manager. `diff` says the two counts differed and stays
+    after a third settles it: `done` tells the two apart."""
+    from logistics_portal.api.campaign import _disabled, _walk_scope
+    from logistics_portal.api.cycle_count import _zone_of
+    name = frappe.db.get_value(CAMPAIGN_DT, {"campaign_no": no}, "name")
+    if not name:
+        return [], False
+    doc = frappe.get_doc(CAMPAIGN_DT, name)
+    scope = _walk_scope(doc)
+    off = _disabled(scope)
+    scope = [w for w in scope if w in walked or w not in off]
+    order = {}
+    if scope and frappe.get_meta("Warehouse").has_field("custom_walk_order"):
+        order = dict(frappe.db.sql(
+            "SELECT name, COALESCE(custom_walk_order, 0) FROM `tabWarehouse` WHERE name IN %s",
+            (tuple(scope),)))
+    return [{"warehouse": w, "shelf": w.replace(" - JM", ""), "zone": _zone_of(w),
+             "walk": int(order.get(w) or 0), **(walked.get(w) or {"state": "todo"})}
+            for w in scope], doc.status == "Open"
+
+
 @frappe.whitelist()
-def differences(no=None, matched=0):
+def differences(no=None, matched=0, shelf=None):
     """Every line where the shelf and the system disagree, or the two counters
     do, live. All numbers of a line are brought to the moment of its first
     count, so they can be read against each other; `raw` keeps what each person
     actually typed. `agree` is count 1 against count 2, whatever the system
     says (None before the second). Lines where all three agree are most of a
-    warehouse: they are only counted, and listed when `matched` asks."""
+    warehouse: they are only counted, and listed when `matched` asks, or for
+    the one `shelf` (its full warehouse name) somebody opened on the board."""
     from logistics_portal.api.cycle_count import _control_gate, _zone_of, big_threshold
     _control_gate()
     if not ready():
@@ -615,7 +657,7 @@ def differences(no=None, matched=0):
 
     lines, shelves, zones, people = [], [], {}, {}
     plus, minus, pulled, cost = {}, {}, {}, {}
-    matched, pairs = cint(matched), {"same": 0, "diff": 0}
+    matched, pairs, walked, now = cint(matched), {"same": 0, "diff": 0}, {}, now_datetime()
     for r in _rows(no):
         data = _data(r.data)
         ps = data["passes"]
@@ -623,6 +665,15 @@ def differences(no=None, matched=0):
             continue
         status, reco = _live(r)
         short, zone = r.warehouse.replace(" - JM", ""), _zone_of(r.warehouse)
+        whole = matched or r.warehouse == shelf
+        apart = _disputed(data) if len(ps) > 1 else []
+        walked[r.warehouse] = {
+            "id": r.name, "by": [p["by"] for p in ps], "lines": len(_items(data)),
+            "diff": len(apart), "done": status == POSTED,
+            "wait": int(frappe.utils.time_diff_in_seconds(now, ps[-1]["at"]) // 60),
+            "state": ("one" if status == SECOND else
+                      "need" if status in (DISPUTE, APPROVAL, HELD) or _stuck(r) else
+                      "diff" if apart else "same")}
         for p in ps:
             w = people.setdefault(p["by"], {"user": p["by"], "shelves": 0, "lines": 0, "right": 0, "judged": 0})
             w["shelves"] += 1
@@ -660,9 +711,9 @@ def differences(no=None, matched=0):
             agree = _n(ps[0], i) == _n(ps[1], i) if len(ps) > 1 else None
             if agree is not None:
                 pairs["same" if agree else "diff"] += 1
-            if fin is not None and not delta and agree and not matched:
+            if fin is not None and not delta and agree and not whole:
                 continue
-            if fin is None and len(ps) < 2 and not delta:
+            if fin is None and len(ps) < 2 and not delta and not whole:
                 continue
             state = ("final" if fin is not None else
                      "second" if len(ps) < 2 else "third" if len(ps) < 3 else "dispute")
@@ -680,8 +731,11 @@ def differences(no=None, matched=0):
             })
         z["shelves"] += 1
         if status in _WAITS_FOR_MANAGER:
-            shelves.append({"id": r.name, "shelf": short, "status": status, "reco": reco,
-                            "value": round(net), "lines": len(_undecided(data)) if status == DISPUTE else 0,
+            lost_v, found_v = _value(data)
+            shelves.append({"id": r.name, "shelf": short, "warehouse": r.warehouse,
+                            "status": status, "reco": reco, "stuck": _stuck(r),
+                            "value": round(net), "stake": _stake(data),
+                            "lost": round(lost_v), "found": round(found_v), "lines": len(_undecided(data)) if status == DISPUTE else 0,
                             "held": data.get("held") or None,
                             "by": [p["by"] for p in ps]})
 
@@ -707,8 +761,12 @@ def differences(no=None, matched=0):
         for c in l["counts"]:
             if c:
                 c["by"] = names.get(c["by"], c["by"])
-    for s in shelves:
+    shelves.sort(key=lambda s: -s["stake"])
+    board, is_open = _board(no, walked)
+    for s in [*shelves, *walked.values()]:
         s["by"] = [names.get(u, u) for u in s["by"]]
+    for s in board:
+        s.update(walked.get(s["warehouse"]) or {})
     lines.sort(key=lambda l: (-abs(l["value"]), -abs(l["delta"])))
     who = sorted(people.values(), key=lambda p: -p["lines"])
     for p in who:
@@ -721,7 +779,7 @@ def differences(no=None, matched=0):
     return {
         "no": no, "lines": lines, "shelves": shelves, "people": who,
         "zones": sorted(zones.values(), key=lambda z: z["zone"]),
-        "threshold": big_threshold(), "pairs": pairs,
+        "threshold": big_threshold(), "pairs": pairs, "board": board, "open": is_open,
         "totals": {
             "lines": total,
             "accuracy": round(100.0 * sum(z["exact"] for z in zones.values()) / total, 1) if total else None,
@@ -741,8 +799,7 @@ def _manager_row(id, statuses):
     if not r:
         frappe.throw("lp:blindGone")
     r = r[0]
-    stuck = r.status == POSTING and frappe.utils.time_diff_in_seconds(now_datetime(), r.modified) > 600
-    if r.status not in statuses and not (stuck and HELD in statuses):
+    if r.status not in statuses and not (_stuck(r) and HELD in statuses):
         frappe.throw("lp:blindGone")
     return r
 
